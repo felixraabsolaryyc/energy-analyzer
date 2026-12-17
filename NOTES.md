@@ -19,7 +19,7 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 | `harness/golden_demo_current.json` | Demo baseline from the current engine | yes |
 | `harness/golden_demo_step2.json` | Demo baseline after step 2: engine values plus the plan | yes |
 | `harness/plan.js` | Prints the plan: `node harness/plan.js demo customer` or `... r1 internal` | yes |
-| `harness/plan_check.js` | Plan checks (599, including every goal, step 5 and battery sizing): group rules and order, lines add up, labels, customer/internal split, six-tool coverage, a "nothing to fix" case, contract-only and empty sites, sector defaults | yes |
+| `harness/plan_check.js` | Plan checks (615, including every goal, step 5, battery sizing and solar load match): group rules and order, lines add up, labels, customer/internal split, six-tool coverage, a "nothing to fix" case, contract-only and empty sites, sector defaults | yes |
 | `harness/smoke.js` | Opens the built page in Chromium, runs the demo, opens the Development tab, reports page errors | yes |
 | `harness/run.js` | One-off run on any HUF (output goes to `private/scratch/`) | yes |
 | `private/` | Real customer files, their baselines, outputs and notes | **no** (git-ignored) |
@@ -40,7 +40,7 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 ```
 python3 build.py                       # writes dist/index.html (or refuses)
 node harness/bills_lock.js             # demo bills must be identical
-node harness/snapshot.js step6a        # 0 changed = no unintended change (engine, plan, goal, step 5 and battery values)
+node harness/snapshot.js step6b        # 0 changed = no unintended change (engine, plan, goal, step 5, battery and solar sizing values)
 node harness/plan_check.js             # plan rules, must end "0 failed"
 node harness/compare.js demo v0 current
 node harness/compare.js r1 v0 current  # needs private/
@@ -238,4 +238,32 @@ Full figures for R1 are in `private/` (not committed).
   - Backup power (needs the critical-load list).
   - Battery life and degradation (need the supplier's warranty).
   - Battery under the "Keep the operation running" goal.
+
+## Privacy fix (Dec 17)
+The solar yield reference (`C.SOLAR_REF`) and the quote cost curve (`C.SOLAR_COST`) named six past customers and their quote files. They are now jobs J1–J6. The key is in `private/cases/case_codes.md`, and the names are in `private/names.txt`, so the build refuses them. No value changed. The three earlier commits on GitHub still contain the names in their history; rewriting that history needs Felix's OK (force push).
+
+## Step 6b: solar sized to the site's own load (`C.solarLoadMatch` in `src/core.js`)
+- **When it runs:** no solar design entered, and the site has 15-minute data. It replaces the 30% placeholder. Monthly-data sites keep the 30% rule and say there is no load shape to match.
+- **Method:**
+  - Production scales with size, so one production run gives every size.
+  - Sizes go in 5% steps of the size whose production equals yearly use, up to the 150 kW AC line (149 kW AC × 1.3 DC/AC).
+  - The starter is the largest size at which each 5% step still has at least `C.SOLAR_METHOD.loadMatch` (50%) of its added production used on site. Above that, most extra production would be exported, where it earns only the energy price.
+- **Labels:** the production shape is the team's monthly yields on a clear-sky day (or an imported hourly file), so the on-site share is ASSUMED. Roof space, shading and structure are not checked.
+- **Still a proposal:** the 50% threshold. Felix to confirm.
+- **What moved:**
+  - Demo plant: 126 → 194 kW DC (the 150 kW AC line).
+  - Prairie shop: 10 → 15.5 kW DC.
+  - R1: 58 → 87 kW DC (45% of yearly use, 86% used on site).
+  - With a retail price on file, the demo paybacks after tax improve (6.1 → 6.0 and 8.9 → 7.5 years), and the demo combined saving rises from $37,006 to $45,424.
+  - Only solar values changed (checked key by key).
+- **Where it shows:** the internal view has the load match table. The plan says "starter size, matched to the site's own load".
+- **Tests:**
+  - The starter keeps the threshold on every step up to it, and the next step falls under it.
+  - Energy balance holds, and the on-site share never rises with size.
+  - Never above 150 kW AC.
+  - Internal view only.
+  - New baseline `step6b`.
+- **Not built:**
+  - Sizing to the roof (needs roof area or a design).
+  - Choosing the size by best payback (it needs the energy price, which most first assessments don't have).
 

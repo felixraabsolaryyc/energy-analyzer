@@ -664,7 +664,7 @@ C.plan = function (res, project, cfg = {}) {
         routes.push({ id: "ppa", fit: pl ? "modelled" : "available", detail: pl ? pl.title : "A partner owns and maintains the system; the customer pays nothing upfront. Terms not modelled for this site.",
           v: pl && pl.conf !== INV ? pl.annual : null, label: pl ? LBL.A : null });
       } else routes.push({ id: "purchase", fit: "available", detail: "Customer owns the equipment." }, { id: "ppa", fit: "available", detail: "Can be included in a shared-savings or placement agreement; terms not modelled." });
-      const what = /_solar$/.test(k) ? `Rooftop solar, about ${so.kwp} kW DC${sizeAssumed ? " (starter size)" : ""}` : /_pf$/.test(k) ? (sr.S && sr.S.pf && sr.S.pf[1] && sr.S.pf[1].info.maxKvar ? `Capacitor bank, about ${Math.round(sr.S.pf[1].info.maxKvar)} kVAR, to raise power factor to 0.95` : "Capacitor bank to raise power factor to 0.95 (size from interval data or a site survey)") : o.title;
+      const what = /_solar$/.test(k) ? `Rooftop solar, about ${so.kwp} kW DC${sizeAssumed ? (sr.solarSizing && so.auto ? " (starter size, matched to the site's own load)" : " (starter size)") : ""}` : /_pf$/.test(k) ? (sr.S && sr.S.pf && sr.S.pf[1] && sr.S.pf[1].info.maxKvar ? `Capacitor bank, about ${Math.round(sr.S.pf[1].info.maxKvar)} kVAR, to raise power factor to 0.95` : "Capacitor bank to raise power factor to 0.95 (size from interval data or a site survey)") : o.title;
       const common = { values: vals, what, life, confidence: cf, routes, partner: o.approvals || "", watch: o.watch || [], risk: o.risk || "", notes: o.notes || [], next: o.next || "", info: o.info || [] };
       const kvar = /_pf$/.test(k) && sr.S && sr.S.pf && sr.S.pf[1] ? sr.S.pf[1].info.maxKvar : null;
       const it = { ...common, cost: { v: costV, label: costLbl }, payback: null };
@@ -737,7 +737,8 @@ C.plan = function (res, project, cfg = {}) {
     renewal(site, base);
     for (const [t] of C.PLAN_TOOLS) coverage.push({ ...base, tool: t, status: "open", text: t === 1 && m.key === "contract" ? "Contract on file; the rate class can't be checked without the usage history." : "Not checked: no usage data for this site yet." }); }
   // step 5: each site's input mode and sector; the contract facts on file; open items in the order the sector puts the tools
-  const siteInfo = allSites.map((sr) => ({ site: sr.site.name, siteId: sr.site.id, mode: C.inputMode(sr), sector: C.sectorOf(sr.site, prof) }));
+  const siteInfo = allSites.map((sr) => ({ site: sr.site.name, siteId: sr.site.id, mode: C.inputMode(sr), sector: C.sectorOf(sr.site, prof),
+    solarSizing: sr.solarSizing && ((sr._opts || {}).solar || {}).auto ? sr.solarSizing : null }));
   const contracts = allSites.map((sr) => contractFacts(sr.site)).filter(Boolean);
   const psector = C.SECTORS[prof.sector] ? { key: prof.sector, ...C.SECTORS[prof.sector] } : null;
   const rank = (x) => { const si = siteInfo.find((y) => y.siteId === x.siteId), f = si && si.sector ? si.sector.focus : null; return f ? f.indexOf(x.tool) : 0; };
@@ -790,6 +791,14 @@ C.planCoverage = function (plan, t) {
   for (const x of plan.alternatives.filter((x) => toolOf(x.key) === t)) put(x.site, `Considered: ${x.title} (${x.why})`);
   for (const x of plan.coverage.filter((x) => x.tool === t)) put(x.site, (x.status === "open" ? "OPEN: " : "") + x.text);
   return rows;
+};
+/** Load-matched solar starter size lines for the internal view (step 6b): every other 5% step, plus the size chosen. */
+C.solarSizingLines = function (lm, site) {
+  if (!lm) return [];
+  const rows = lm.rows.filter((r, j) => j % 2 === 1 || r === lm.pick || j === lm.rows.length - 1), pct = (x) => `${Math.round(x * 100)}%`;
+  return [`Solar starter size for ${site}, matched to its own 15-minute load (${lm.rule}; production shape ASSUMED):`,
+    ...rows.map((r) => `  ${r.kwp} kW DC: ${Math.round(r.production).toLocaleString()} kWh a year, ${pct(r.pctOfUse)} of yearly use; ${pct(r.selfShare)} used on site; last step ${pct(r.marginal)} used on site${r === lm.pick ? " ← starter size" : ""}`),
+    ...(lm.capped ? ["  The largest size shown is the 150 kW AC micro-generation line (at the 1.3 DC/AC ratio)."] : [])];
 };
 /** Battery sizing lines for the internal view (step 6a). */
 C.batteryLines = function (bs) {
@@ -847,6 +856,7 @@ C.planText = function (plan, view = "customer") {
     if (plan.open.length) { L.push("", "Not placed yet (needs information):"); plan.open.forEach((x) => { L.push(`  - ${x.title} (${x.site})${x.value ? `, up to ${moneyR(x.value)}/yr` : ""}: needs ${x.need || "investigation"}`);
       if (x.battery) L.push(...C.batteryLines(x.battery).map((y) => "    " + y)); }); }
     plan.groups.nopay.filter((x) => x.battery).forEach((x) => L.push("", `${x.site}:`, ...C.batteryLines(x.battery).map((y) => "  " + y)));
+    (plan.sites || []).filter((x) => x.solarSizing).forEach((x) => L.push("", ...C.solarSizingLines(x.solarSizing, x.site)));
     if (plan.alternatives.length) { L.push("", "Alternatives considered:"); plan.alternatives.forEach((x) => L.push(`  - ${x.title} (${x.site}): ${x.why}`)); }
     const secs = [...new Map([plan.sector, ...(plan.sites || []).map((x) => x.sector)].filter(Boolean).map((x) => [x.key, x])).values()];
     secs.forEach((x) => { const ss = (plan.sites || []).filter((y) => y.sector && y.sector.key === x.key).map((y) => y.site);

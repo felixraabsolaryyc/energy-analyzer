@@ -1452,6 +1452,25 @@ C.SOLAR_METHOD = {
   maxKwAc: 5000,         // nameplate at most 5 MW (or the service rating, whichever is lower)
   autoShare: 0.30,       // ASSUMED starter system when no design is entered: production ≈ 30% of yearly use
   quickDcac: 1.3,        // ASSUMED DC/AC ratio for the quick roof estimate (same as the new-building tool default); replaced by the design's kW AC
+  loadMatch: 0.5,        // step 6b (PROPOSAL, to confirm with Felix): on 15-minute data the starter system is the largest size at which at
+                         // least this share of each added kWh is used on site; above it most extra production is exported
+};
+/** Step 6b: starter solar size matched to the site's own load (15-minute data only). Production scales with size, so one
+ *  run of the production model gives each size's own-use and export over the trailing year. Sizes are steps of 5% of the
+ *  size whose production equals yearly use, up to the 150 kW AC line. The chosen size is the largest whose last step
+ *  still has at least SOLAR_METHOD.loadMatch of its added production used on site. Production shape: monthly team yields
+ *  spread on a clear-sky day (or an imported hourly file), so the own-use share is ASSUMED. */
+C.solarLoadMatch = function (sd, yields, cap, perKwp) {
+  if (!sd.prof || !sd.ttm || !sd.ttm.length || !(perKwp > 0)) return null;
+  const M0 = C.SOLAR_METHOD, [o] = M.solar(sd.prof, 1, yields, null), cal = calFields(sd.prof), s0 = sd.ttm[0].start, h = sd.prof.interval / 60;
+  const ix = []; for (let i = 0; i < o.prod.length; i++) if (cal.day[i] >= s0) ix.push(i);
+  const P = sd.prof.P, use = ix.reduce((a, i) => a + P[i] * h, 0), full = use / perKwp; if (!(full > 0)) return null;
+  const at = (k) => { let pr = 0, ex = 0; for (const i of ix) { const g = k * o.prod[i]; pr += g * h; ex += Math.max(g - P[i], 0) * h; } return { kwp: k, production: pr, exported: ex, used: pr - ex }; };
+  const rows = []; for (let f = 0.05; f <= 1.0001; f += 0.05) { const k = Math.round(Math.min(full * f, cap) * 10) / 10; if (k > 0 && !rows.some((r) => r.kwp === k)) rows.push(at(k)); }
+  let pick = rows[0];
+  rows.forEach((r, j) => { const pv = j ? rows[j - 1] : { production: 0, used: 0 }; r.marginal = r.production > pv.production ? (r.used - pv.used) / (r.production - pv.production) : 0;
+    r.selfShare = r.production ? r.used / r.production : 0; r.pctOfUse = r.production / use; if (j === 0 || (r.marginal >= M0.loadMatch && pick === rows[j - 1])) pick = r; });
+  return { rows, pick, useKwh: use, rule: `largest size at which at least ${Math.round(M0.loadMatch * 100)}% of each added kWh is used on site (proposal)`, capped: rows.some((r) => r.kwp >= cap) };
 };
 /* Combined heat and power (CHP, "cogen") screening defaults — added 2026-10-27, every value ASSUMED until a vendor quote and the
  * site's gas bills replace it. Sources checked Oct 27 2026: AECO futures avg C$1.62/GJ 2026, C$2.31/GJ 2027 (CAPP, Natural Gas Market
@@ -1931,10 +1950,12 @@ function analyzeSite0(sd, opts0) {
   // 150 kW AC micro-generation line; yield, monthly shape, DC/AC ratio and cost are the team's quick-estimate defaults.
   if (!opts.solar && sd.engine && C.regionOf(site.wsp) !== "BC" && res.cons && res.cons.annualKwh > 0) {
     const R = C.SOLAR_REF, M0 = C.SOLAR_METHOD, cap = Math.floor((M0.largeKwAc - 1) * M0.quickDcac * 10) / 10;
-    const kwp = Math.max(10, Math.min(cap, Math.round(res.cons.annualKwh * M0.autoShare / R.median * 10) / 10));
+    const yl = R.shape.map((f) => +(f * R.median).toFixed(2)), lm = C.solarLoadMatch(sd, yl, cap, R.median);
+    const kwp = lm ? Math.max(10, lm.pick.kwp) : Math.max(10, Math.min(cap, Math.round(res.cons.annualKwh * M0.autoShare / R.median * 10) / 10));
+    res.solarSizing = lm;
     opts = { ...opts, solar: { site: site.id, kwp, kwac: +(kwp / M0.quickDcac).toFixed(1), yields: R.shape.map((f) => +(f * R.median).toFixed(2)), hourly: null,
       capex: Math.round(C.solarCostEstimate(kwp)), om: 0, basis: "auto", auto: true,
-      basisNote: `ASSUMED starter system: ${kwp} kW DC sized to produce about ${Math.round(M0.autoShare * 100)}% of the site's yearly use${kwp >= cap ? `, capped at ${cap} kW DC to stay under the 150 kW AC line` : ""}; ${Math.round(R.median).toLocaleString()} kWh/kWp (median of ${R.jobs.length} Solar YYC Aurora designs); DC/AC ${M0.quickDcac}; cost from the ${C.solarCostLabel ? C.solarCostLabel() : "2026 quote curve"}. Roof space, shading and structure not checked.` } };
+      basisNote: `ASSUMED starter system: ${kwp} kW DC ${lm ? `matched to the site's own 15-minute load: the ${lm.rule}; about ${Math.round(lm.pick.selfShare * 100)}% of its production used on site and ${Math.round(lm.pick.pctOfUse * 100)}% of yearly use covered${lm.pick.kwp < 10 ? " (raised to the 10 kW minimum)" : ""}` : `sized to produce about ${Math.round(M0.autoShare * 100)}% of the site's yearly use (monthly data: no load shape to match)`}${kwp >= cap ? `, capped at ${cap} kW DC to stay under the 150 kW AC line` : ""}; ${Math.round(R.median).toLocaleString()} kWh/kWp (median of ${R.jobs.length} Solar YYC Aurora designs); DC/AC ${M0.quickDcac}; cost from the ${C.solarCostLabel ? C.solarCostLabel() : "2026 quote curve"}. Roof space, shading and structure not checked.` } };
   }
   res.profile = profileStats(sd); res.obs = observations(res.profile); res.pf = pfStats(sd);
   if (!sd.engine) { res.opps = buildOpps(res, site, opts); res.missing = missing(sd, res); return res; }

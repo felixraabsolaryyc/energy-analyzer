@@ -120,4 +120,19 @@ if(fs.existsSync(cj)) for(const [id,cs] of Object.entries(JSON.parse(fs.readFile
   const pr=pl.coverage.find(x=>/Prairie/.test(x.site)&&x.tool===5); ok(pr && /not billed on demand/.test(pr.text), 'step6a: a rate without demand charge is said plainly');
   const t0=Date.now(); C.plan(dr,dp,{goal:'budget'}); ok(Date.now()-t0<1500, 'step6a: sizing reused across goal plans');
 }
+// ---- step 6b: solar starter size matched to the site's own load (15-minute data); monthly data keeps the 30% placeholder
+{ const dp=L.demoProject(ctx), dr=L.run(ctx,dp), pl=C.plan(dr,dp), th=C.SOLAR_METHOD.loadMatch;
+  for(const sr of dr.sites){ const o=(sr.opps||[]).find(x=>/_solar$/.test(x.key)), lm=sr.solarSizing;
+    if(!sr._sd.prof){ ok(!lm || !pl.sites.find(x=>x.siteId===sr.site.id).solarSizing, `step6b: ${sr.site.name} has no load shape, so no load match`); continue; }
+    if(!o||!lm) continue; const R=lm.rows, i=R.indexOf(lm.pick);
+    ok(new RegExp(`PV ${Math.max(10,lm.pick.kwp)} kWp`).test(o.title), `step6b: ${sr.site.name} solar uses the load-matched size`);
+    ok(R.slice(0,i+1).every((r,j)=>j===0||r.marginal>=th), `step6b: every step up to the starter keeps ${th*100}% on site`);
+    ok(i===R.length-1 || R[i+1].marginal<th, `step6b: the next step would fall under ${th*100}% on site`);
+    ok(R.every(r=>Math.abs(r.used+r.exported-r.production)<1e-6 && r.used<=lm.useKwh+1e-6), `step6b: energy balance on ${sr.site.name}`);
+    ok(R.every((r,j)=>j===0||r.selfShare<=R[j-1].selfShare+1e-9), `step6b: on-site share never rises with size`);
+    ok(R.every(r=>r.kwp<=Math.floor((C.SOLAR_METHOD.largeKwAc-1)*C.SOLAR_METHOD.quickDcac*10)/10+1e-9), `step6b: never above the 150 kW AC line`); }
+  const cust=C.planText(pl,'customer'), int=C.planText(pl,'internal');
+  ok(!/Solar starter size for/.test(cust) && /Solar starter size for Foods/.test(int), 'step6b: the load match shows in the internal view only');
+  const gar=dr.sites.find(x=>/County garage/.test(x.site.name)), go=(gar.opps||[]).find(x=>/_solar$/.test(x.key)); ok(go && /30% of the site's yearly use/.test(go.why+' '+(go.assumptions||[]).join(' ')+' '+(go.discovery||'')), 'step6b: monthly-data site keeps the 30% placeholder and says why');
+}
 console.log(`${checks} checks, ${fails} failed`); process.exit(fails?1:0);
