@@ -4,3 +4,6 @@ private/
 dist/
 node_modules/
 *.png
+
+# local backup archives
+*.zip
