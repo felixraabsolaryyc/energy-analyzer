@@ -1353,13 +1353,13 @@ C.parseAurora = function (rows, kwdc) {
 C.SOLAR_REF = {
   retrieved: "2026-10-23",
   jobs: [
-    { name: "Blue Collar Garage & Storage", kwp: 107.5, kwh: 109266, src: "Quoting.pdf (Apr 24 2026) and Solar Export.xlsx", monthly: [2339, 4090, 7558, 12229, 15601, 16269, 17483, 13653, 9395, 5750, 2975, 1924] },
-    { name: "Hardy Sales", kwp: 228.8, kwh: 249068, src: "Solar Export.xlsx", monthly: [6034, 10965, 19993, 28737, 31909, 34813, 38312, 30784, 22347, 14363, 7369, 3442] },
-    { name: "Warner Business Park", kwp: 123.9, kwh: 127867, src: "Solar Export.xlsx", monthly: [3121, 5211, 9797, 13779, 17746, 17440, 18741, 16491, 11970, 7422, 3616, 2533] },
+    { name: "Solar YYC job J1", kwp: 107.5, kwh: 109266, src: "Quoting.pdf (Apr 24 2026) and Solar Export.xlsx", monthly: [2339, 4090, 7558, 12229, 15601, 16269, 17483, 13653, 9395, 5750, 2975, 1924] },
+    { name: "Solar YYC job J2", kwp: 228.8, kwh: 249068, src: "Solar Export.xlsx", monthly: [6034, 10965, 19993, 28737, 31909, 34813, 38312, 30784, 22347, 14363, 7369, 3442] },
+    { name: "Solar YYC job J3", kwp: 123.9, kwh: 127867, src: "Solar Export.xlsx", monthly: [3121, 5211, 9797, 13779, 17746, 17440, 18741, 16491, 11970, 7422, 3616, 2533] },
     { name: "Commercial rooftop quote, case Q1", kwp: 78.12, kwh: 83034, src: "Installer quote, May 20 2026 (case Q1)" },
-    { name: "A-1 Towing (orientation not ideal)", kwp: 43.4, kwh: 41740, src: "Prelim Quote 1 - A1 Towing.pdf (May 20 2026)" },
-    { name: "Red Deer Golf & Country Club", kwp: 129.6, kwh: 133311, src: "RDGCC - Quote.pdf (Apr 7 2026)" },
-    { name: "Ja-Co Welding (ballasted)", kwp: 874, kwh: 876230, src: "Example Proposal.pdf (May 15 2026)" }],
+    { name: "Solar YYC job J4 (orientation not ideal)", kwp: 43.4, kwh: 41740, src: "Preliminary quote, job J4 (May 20 2026)" },
+    { name: "Solar YYC job J5", kwp: 129.6, kwh: 133311, src: "Quote, job J5 (Apr 7 2026)" },
+    { name: "Solar YYC job J6 (ballasted)", kwp: 874, kwh: 876230, src: "Example Proposal.pdf (May 15 2026)" }],
   // ASSUMED layout factors (team to calibrate against Aurora designs with a known roof area)
   moduleWPerM2: 230,       // a 620 W module of about 2.7 m² (JA Solar 620 W, as in the 2026 quotes)
   roofTypes: {
@@ -2626,11 +2626,11 @@ function solarHeadline(S) {
 /** Installed-cost curve fitted to Solar YYC's 2026 quotes (pre-tax, "no extra fees"): cost = fixed + perKw × kW DC,
  *  least squares. INTERNAL, ROUGH: excludes electrical upgrades, structural work and interconnection surprises. */
 C.SOLAR_COST = { quotes: [
-  { name: "A-1 Towing", kw: 43.4, cost: 70742, src: "Prelim Quote 1 - A1 Towing.pdf (May 20 2026)" },
+  { name: "Solar YYC job J4", kw: 43.4, cost: 70742, src: "Preliminary quote, job J4 (May 20 2026)" },
   { name: "Commercial rooftop quote, case Q1", kw: 78.12, cost: 114448, src: "Installer quote, May 20 2026 (case Q1)" },
-  { name: "Blue Collar Garage & Storage", kw: 107.5, cost: 154800, src: "Quoting.pdf (Apr 24 2026)" },
-  { name: "Red Deer Golf & Country Club", kw: 129.6, cost: 191788, src: "RDGCC - Quote.pdf (Apr 7 2026)" },
-  { name: "Ja-Co Welding", kw: 874, cost: 1162420, src: "Example Proposal.pdf (May 15 2026)" }], retrieved: "2026-10-23" };
+  { name: "Solar YYC job J1", kw: 107.5, cost: 154800, src: "Quoting.pdf (Apr 24 2026)" },
+  { name: "Solar YYC job J5", kw: 129.6, cost: 191788, src: "Quote, job J5 (Apr 7 2026)" },
+  { name: "Solar YYC job J6", kw: 874, cost: 1162420, src: "Example Proposal.pdf (May 15 2026)" }], retrieved: "2026-10-23" };
 (() => { const Q = C.SOLAR_COST.quotes, n = Q.length, mx = Q.reduce((a, q) => a + q.kw, 0) / n, my = Q.reduce((a, q) => a + q.cost, 0) / n;
   const b = Q.reduce((a, q) => a + (q.kw - mx) * (q.cost - my), 0) / Q.reduce((a, q) => a + (q.kw - mx) ** 2, 0);
   C.SOLAR_COST.perKw = b; C.SOLAR_COST.fixed = my - b * mx;
