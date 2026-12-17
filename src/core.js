@@ -2896,19 +2896,23 @@ function retailOutlook(site, res, S) {
     note: "CALCULATED: trailing-year kWh × (price × (1 + line-loss %) + per-kWh fees). Solar value at each price moves the on-site kWh and, for a small micro-generator, the exported kWh (credited at the retail energy rate, s.7(5)). Wires charges are unchanged." };
 }
 
-/** Facility types and their expected operating season (months 1–12). Sets expectations; never changes a calculation. */
+/** Facility types and their expected operating season (months 1–12). Sets expectations; never changes a calculation.
+ *  `sector` links a type to its sector defaults (C.SECTORS in strategy_v2.js): what to check and ask for, never a number. */
 C.FACILITY_TYPES = {
   "": { label: "Not set" },
-  arena: { label: "Arena / ice rink", active: [10, 11, 12, 1, 2, 3], season: "October–March (ice season)", note: "Ice plants run in winter; most solar output falls in the idle summer months and is exported." },
-  curling: { label: "Curling rink", active: [10, 11, 12, 1, 2, 3], season: "October–March (ice season)", note: "Ice plants run in winter; most solar output falls in the idle summer months and is exported." },
-  pool: { label: "Aquatic centre", active: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], season: "all year" },
+  arena: { sector: "recreation", label: "Arena / ice rink", active: [10, 11, 12, 1, 2, 3], season: "October–March (ice season)", note: "Ice plants run in winter; most solar output falls in the idle summer months and is exported." },
+  curling: { sector: "recreation", label: "Curling rink", active: [10, 11, 12, 1, 2, 3], season: "October–March (ice season)", note: "Ice plants run in winter; most solar output falls in the idle summer months and is exported." },
+  pool: { sector: "recreation", label: "Aquatic centre", active: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], season: "all year" },
   school: { label: "School", active: [1, 2, 3, 4, 5, 6, 9, 10, 11, 12], season: "September–June", note: "July and August are low; solar exports peak then." },
   agri_seasonal: { label: "Agricultural, seasonal (grain drying, irrigation)", active: [8, 9, 10, 11], season: "harvest season (set by the customer)", note: "Confirm the actual season with the customer." },
   office: { label: "Office", active: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], season: "all year, weekdays" },
   retail: { label: "Retail", active: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], season: "all year" },
-  warehouse: { label: "Warehouse / storage", active: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], season: "all year" },
-  manufacturing: { label: "Manufacturing / shop", active: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], season: "all year" },
+  warehouse: { sector: "warehousing", label: "Warehouse / storage", active: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], season: "all year" },
+  manufacturing: { sector: "manufacturing", label: "Manufacturing / shop", active: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], season: "all year" },
   hall: { label: "Community hall / church", active: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], season: "all year, event-driven" },
+  food_bev: { sector: "food_bev", label: "Food and beverage processing", active: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], season: "all year" },
+  dealership: { sector: "dealership", label: "Vehicle dealership", active: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], season: "all year" },
+  recreation: { sector: "recreation", label: "Recreation facility (other)" },
   other: { label: "Other" } };
 function facilityCheck(site, res) {
   const F = C.FACILITY_TYPES[site.facilityType || ""]; if (!F || !F.active || !res.monthly || !res.monthly.length) return null;

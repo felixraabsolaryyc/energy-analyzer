@@ -19,7 +19,7 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 | `harness/golden_demo_current.json` | Demo baseline from the current engine | yes |
 | `harness/golden_demo_step2.json` | Demo baseline after step 2: engine values plus the plan | yes |
 | `harness/plan.js` | Prints the plan: `node harness/plan.js demo customer` or `... r1 internal` | yes |
-| `harness/plan_check.js` | Plan checks (394, including every goal): group rules and order, lines add up, labels, customer/internal split, six-tool coverage, a "nothing to fix" case | yes |
+| `harness/plan_check.js` | Plan checks (579, including every goal and step 5): group rules and order, lines add up, labels, customer/internal split, six-tool coverage, a "nothing to fix" case, contract-only and empty sites, sector defaults | yes |
 | `harness/smoke.js` | Opens the built page in Chromium, runs the demo, opens the Development tab, reports page errors | yes |
 | `harness/run.js` | One-off run on any HUF (output goes to `private/scratch/`) | yes |
 | `private/` | Real customer files, their baselines, outputs and notes | **no** (git-ignored) |
@@ -40,7 +40,7 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 ```
 python3 build.py                       # writes dist/index.html (or refuses)
 node harness/bills_lock.js             # demo bills must be identical
-node harness/snapshot.js step3         # 0 changed = no unintended change (engine, plan and goal values)
+node harness/snapshot.js step5         # 0 changed = no unintended change (engine, plan, goal and step 5 values)
 node harness/plan_check.js             # plan rules, must end "0 failed"
 node harness/compare.js demo v0 current
 node harness/compare.js r1 v0 current  # needs private/
@@ -160,7 +160,53 @@ Full figures for R1 are in `private/` (not committed).
 
 **Not in step 2 (later steps)**
 - Financing terms for PPA / shared savings (step 4).
-- Bill-only / contract-only modes and site-type defaults (step 5).
 - Carport, ground-mount and geothermal; EV and monitoring; battery sizing (step 6).
 - Branded customer and internal reports (step 7). The panel uses the page's existing styles.
 - The contract scanner doesn't read `exit_fee` yet; it is typed in by hand.
+
+## Step 5: missing inputs and sector defaults (`src/strategy_v2.js`, `src/core.js`, plan panel in `src/ui.js`)
+**Rule (Felix, Dec 17):** sector defaults carry no numbers. A sector never supplies a kWh, kW, power factor, rate or saving. Option B (numeric sector benchmarks, labelled ASSUMED) waits for a source for the numbers.
+
+- **Input mode per site (`C.inputMode`, `C.INPUT_MODES`).** The plan says what each site's figures rest on.
+
+| Mode | When | What it can't check | Document that unlocks it |
+|---|---|---|---|
+| 15-minute meter data | interval file (HUF or other export) | nothing from the usage side | none |
+| HUF, cumulative meter | HUF with monthly reads only | short spikes, timing of use, battery sizing | none for this meter: 15-minute data doesn't exist; ask the wire owner whether an interval meter can be installed |
+| Monthly bills | billing periods typed in or scanned | short spikes, timing of use, battery sizing | the HUF |
+| Retail contract only | contract fields or energy price, no usage | every saving | the HUF |
+| Nothing yet | none of the above | everything | the HUF, and the contract or an invoice |
+
+- **Customer view:** one "Based on:" line. **Internal view:** also each site's limits and the document that lifts them.
+- **Contract only (`verdict.kind = "contract"`):**
+  - Shows what the contract states, each item labelled MEASURED: end date, early termination fee, volume band, energy price.
+  - Keeps the renewal as an unpriced no-cost action when the fixed price ends within 12 months.
+  - Asks for the HUF. Confidence is Low.
+  - Never shows a saving or a bill.
+  - On the Strategy tab, a project with contracts but no files now reaches the plan instead of "No usage data yet".
+- **Fix: sites with no usage data.**
+  - Before, they ran through the plan. An empty site was reported as "Rate class: checked", which a "nothing needs fixing" verdict could have repeated.
+  - Now they are not analysed, every tool is listed as "not checked", and the headline names them as "not included yet".
+  - The combined bill says it covers "the sites with usage data".
+- **Sector defaults (`C.SECTORS`, `C.sectorOf`):** the eight sectors from the spec.
+  - Each sector sets:
+    - `focus`: which tools to chase first. Orders the "not placed yet" list.
+    - `check`: what to look for. Internal view only.
+    - `ask`: what to request. Added to the customer's next step.
+  - Where it is set:
+    - The customer type is the profile field `sector`.
+    - A site's facility type can name its own sector, and that overrides the customer type. Arena, curling and pool map to recreation; warehouse to warehousing; manufacturing to manufacturing.
+    - New facility types: food and beverage, dealership, recreation (other).
+  - Tested: a sector changes no saving, group or verdict.
+  - Tested: the sector text holds no digits.
+- **Tested.**
+  - Against `step4-pre`: 64 new plan fields. No existing value moved.
+  - Demo bills identical.
+  - 579 plan checks pass.
+  - The page loads with no errors.
+  - New baseline `step5`.
+- **Not built:**
+  - Reading the contract's notice period. It is still a watch item.
+  - Comparing the contract's energy price with the market. That needs a market source.
+  - Numeric sector benchmarks (option B).
+

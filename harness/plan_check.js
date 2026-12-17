@@ -28,7 +28,7 @@ function check(name,p,expect={}){
     if(x.fullFrom) ok(LBLS.has(x.fullFrom.label), `${name}: unlabelled date on ${x.title}`);
     ok(['High','Medium','Low'].includes(x.confidence.level), `${name}: no confidence on ${x.title}`);
     if(x.confidence.level!=='High') ok(x.confidence.drops.length>0, `${name}: confidence lowered without a reason on ${x.title}`); }
-  const money=(cust.match(/\$[\d,]+(?![\d,])/g)||[]).length, tagged=(cust.match(/\$[\d,]+(\/kVAR)? \[(MEASURED|CALCULATED|ASSUMED)\]/g)||[]).length;
+  const money=(cust.match(/\$[\d,]+(\.\d+)?(?![\d,.])/g)||[]).length, tagged=(cust.match(/\$[\d,]+(\.\d+)?(\/kVAR|\/kWh)? \[(MEASURED|CALCULATED|ASSUMED)\]/g)||[]).length;
   ok(money===tagged, `${name}: ${money-tagged} dollar figure(s) in the customer view without a label`);
   // customer view: confident, no internal material
   const bad=cust.split('\n').filter(l=>INTERNAL.test(l)); ok(!bad.length, `${name}: internal material in the customer view: ${bad.join(' | ')}`);
@@ -41,7 +41,7 @@ function check(name,p,expect={}){
     ok(ids(pg)===ids(plan), `${name}/${g}: the goal changed which group a measure is in`);
     ok(Math.abs(pg.total.saving-plan.total.saving)<1, `${name}/${g}: the goal changed the saving`);
     const badg=tx.split('\n').filter(l=>INTERNAL.test(l)); ok(!badg.length, `${name}/${g}: internal material: ${badg.join(' | ')}`);
-    const m=(tx.match(/\$[\d,]+(?![\d,])/g)||[]).length, t2=(tx.match(/\$[\d,]+(\/kVAR)? \[(MEASURED|CALCULATED|ASSUMED)\]/g)||[]).length; ok(m===t2, `${name}/${g}: unlabelled dollar figure`);
+    const m=(tx.match(/\$[\d,]+(\.\d+)?(?![\d,.])/g)||[]).length, t2=(tx.match(/\$[\d,]+(\.\d+)?(\/kVAR|\/kWh)? \[(MEASURED|CALCULATED|ASSUMED)\]/g)||[]).length; ok(m===t2, `${name}/${g}: unlabelled dollar figure`);
     const u=(tx.match(/(?<!about |\d)\d+(\.\d)? (kVA|kW|t CO2e)\b(?!R| DC)/g)||[]).length, ut=(tx.match(/(?<!about |\d)\d+(\.\d)? (kVA|kW|t CO2e)( a year avoided| of peak freed)? \[(MEASURED|CALCULATED|ASSUMED)\]/g)||[]).length;
     if(g!=='pay') ok(u===ut, `${name}/${g}: ${u-ut} kVA / tonne figure(s) without a label`);
     if(g!=='pay') ok(tx.startsWith('Your goal: '+C.GOALS[g].label), `${name}/${g}: goal not stated`);
@@ -69,4 +69,35 @@ const priced=L.demoProject(ctx); priced.sites.forEach(s=>{s.retailRate=0.09;s.re
 ok([...pp.groups.free,...pp.groups.pays,...pp.groups.nopay].some(x=>/_solar$/.test(x.key)), 'demo with a retail price: solar should be placed in a group');
 const cj=path.join(PRIV,'cases','cases.json');
 if(fs.existsSync(cj)) for(const [id,cs] of Object.entries(JSON.parse(fs.readFileSync(cj,'utf8')))) check(id,L.hufProject(ctx,path.join(PRIV,'cases',cs.file),cs.wsp,cs.rate));
+// ---- step 5: input modes, sites without usage, contract facts, sector defaults (no numbers)
+{ const mode=(pl,re)=>pl.sites.find(x=>re.test(x.site)).mode.key;
+  ok(mode(pp,/Foods/)==='interval' && mode(pp,/Maple/)==='bills', 'step5: demo input modes (Foods interval, Maple bills)');
+  const tpl=L.demoProject(ctx).sites[0], fut=new Date(Date.now()+200*86400000).toISOString().slice(0,10);
+  const conOnly=L.demoProject(ctx); conOnly.sites=[{...tpl,id:'C1',name:'Contract site',files:[],retailRate:0.089,contractInfo:{term_end:fut,exit_fee:2500,volume_band_min_pct:80,volume_band_max_pct:120}}];
+  const pc=check('step5: contract only',conOnly,{verdict:'contract'}), cc=C.planText(pc,'customer'), ci=C.planText(pc,'internal');
+  ok(pc.total.saving===0 && pc.groups.pays.length===0 && pc.groups.nopay.length===0, 'step5: contract only must not produce a saving or equipment');
+  ok(pc.groups.free.length===1 && pc.groups.free[0].notPriced && /_renewal$/.test(pc.groups.free[0].key), 'step5: contract only keeps the renewal as an unpriced no-cost action');
+  ok(/early termination fee \$2,500 \[MEASURED\]/.test(cc) && /energy price \$0\.0890\/kWh \[MEASURED\]/.test(cc), 'step5: contract facts shown with labels');
+  ok(pc.coverage.every(x=>x.status==='open'), 'step5: contract only must not claim a check');
+  ok(/Historical Usage File for Contract site/.test(cc) && pc.confidence.level==='Low', 'step5: contract only asks for the HUF and is Low');
+  ok(/retail contract only/.test(cc), 'step5: contract only states its basis');
+  ok(!/bill[^.]*: \$|charges[^.]*: \$/.test(cc), 'step5: contract only must not show a bill (nothing was calculated)');
+  const mixed=L.demoProject(ctx); mixed.sites.push({...tpl,id:'E1',name:'Empty site',files:[],contractInfo:{},retailRate:null});
+  const pm=C.plan(L.run(ctx,mixed),mixed), cm=C.planText(pm,'customer');
+  ok(pm.coverage.filter(x=>x.siteId==='E1').every(x=>x.status==='open'), 'step5: empty site must not be credited with a check');
+  ok(/Empty site is not included yet/.test(pm.verdict.text), 'step5: verdict names the site left out');
+  ok(/for the sites with usage data: \$[\d,]+ \[CALCULATED\]/.test(cm), 'step5: combined bill says it covers only the sites with usage data');
+  ok(Math.abs(pm.total.saving-check('demo again',L.demoProject(ctx)).total.saving)<1, 'step5: an empty site changes no saving');
+  ok(/Historical Usage File for Empty site/.test(cm) && /retail contract or a recent invoice for Empty site/.test(cm), 'step5: empty site asks for its HUF and contract');
+  // sector defaults: no figure of any kind, asks reach the customer's next step, checks stay internal
+  ok(!/\d/.test(JSON.stringify(Object.values(C.SECTORS).map(x=>[x.label,x.check,x.ask]))), 'step5: sector defaults must contain no numbers');
+  ok(Object.keys(C.SECTORS).length===8 && Object.values(C.SECTORS).every(x=>x.focus.slice().sort().join()==='1,2,3,4,5,6'), 'step5: eight sectors, each ranking all six tools');
+  const dl=L.demoProject(ctx); dl.profile={...(dl.profile||{}),sector:'dealership'};
+  const pd=C.plan(L.run(ctx,dl),dl), cd=C.planText(pd,'customer'), id=C.planText(pd,'internal');
+  ok(/list of the EV chargers/.test(cd) && !/Check:/.test(cd) && /Sector defaults: Vehicle dealership/.test(id), 'step5: sector asks in the customer view, checks internal only');
+  const p0=C.plan(L.run(ctx,L.demoProject(ctx)),L.demoProject(ctx)); ok(Math.abs(pd.total.saving-p0.total.saving)<0.01 && pd.verdict.kind===p0.verdict.kind && JSON.stringify(pd.groups.free.map(x=>[x.key,x.added&&x.added.v]))===JSON.stringify(C.plan(L.run(ctx,L.demoProject(ctx)),L.demoProject(ctx)).groups.free.map(x=>[x.key,x.added&&x.added.v])), 'step5: a sector changes no saving or group');
+  const ft=L.demoProject(ctx); ft.profile={sector:'municipal'}; ft.sites[0].facilityType='arena';
+  const pf=C.plan(L.run(ctx,ft),ft); ok(pf.sites[0].sector.key==='recreation' && pf.sites[1].sector.key==='municipal', 'step5: facility type sector overrides the customer type');
+  ok(pd.open.every((x,i,a)=>!i||pd.sites.find(s=>s.siteId===a[i-1].siteId).sector.focus.indexOf(a[i-1].tool)<=pd.sites.find(s=>s.siteId===x.siteId).sector.focus.indexOf(x.tool)), 'step5: open items follow the sector order');
+}
 console.log(`${checks} checks, ${fails} failed`); process.exit(fails?1:0);

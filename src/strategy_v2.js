@@ -26,6 +26,7 @@ C.PROFILE_FIELDS = [
   { k: "roofAge", label: "Roof age (years)", num: true },
   { k: "plans", label: "Planned expansion or electrification", text: true },
   { k: "goal", label: "Customer's main goal", opts: [["pay", "Pay less for power"], ["budget", "Costs we can budget"], ["nocapital", "Improve the site without capital"], ["running", "Keep the operation running"], ["addload", "Add load without a bigger service"], ["esg", "Hit an emissions / ESG target"]] },
+  { k: "sector", label: "Type of customer (sets what we check and ask for; never a number)", opts: [["", "Not set"], ["manufacturing", "Manufacturing"], ["warehousing", "Warehousing and distribution"], ["food_bev", "Food and beverage"], ["property", "Property portfolio"], ["dealership", "Vehicle dealership"], ["recreation", "Recreation facility"], ["municipal", "Municipality"], ["housing", "Housing provider"]] },
   { k: "priority", label: "Rank opportunities for", opts: [["balanced", "Balanced"], ["capital", "Low upfront cost (capital-constrained)"], ["lifetime", "Largest long-term savings"], ["tenure", "Short payback (short lease)"]] },
 ];
 C.profileOf = (project) => {
@@ -326,6 +327,86 @@ const yrs = (x) => ok(x) ? `${x.toFixed(1)} years` : "—";
 const addMonths = (isoD, n) => { const [y, m] = isoD.slice(0, 7).split("-").map(Number), t = y * 12 + m - 1 + n; return `${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, "0")}`; };
 const monthName = (ym) => { const [y, m] = ym.split("-").map(Number); return `${["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][m - 1]} ${y}`; };
 
+/* ------------------------------------------------------------------ step 5: sector defaults and input modes */
+/** Sector defaults (Felix, 2026-12-17: "no numbers"). A sector sets which of the six tools to chase first (focus), what
+ *  to look for (check) and what to ask the customer for (ask). It never supplies a kWh, kW, power factor, rate or saving:
+ *  every figure still comes from the customer's own data. Checks are things to verify, not facts about the site. */
+C.SECTORS = {
+  manufacturing: { label: "Manufacturing", focus: [2, 3, 1, 6, 5, 4],
+    check: ["Which large motors, compressors, welders or furnaces start together, and whether those starts set the monthly peak (interval data shows it)",
+      "Power factor: worth checking on a motor-heavy site; the meter data or a site survey confirms it, it is never assumed",
+      "Shift pattern: which shifts and days run, and which loads could move to another time"],
+    ask: ["the production schedule (shifts and days)", "a list of the large motors, compressors and process loads", "any planned expansion or new equipment"] },
+  warehousing: { label: "Warehousing and distribution", focus: [1, 2, 6, 5, 3, 4],
+    check: ["Forklift and equipment charging: when the chargers run, and whether they line up with other loads at the peak",
+      "Lighting, heating and dock-door heaters: hours and controls",
+      "Refrigerated or freezer space, if any: it runs around the clock and shows in the overnight base load"],
+    ask: ["the operating hours", "the number of forklift chargers and when they charge", "whether any space is refrigerated or frozen"] },
+  food_bev: { label: "Food and beverage", focus: [2, 6, 3, 1, 5, 4],
+    check: ["Refrigeration and process cooling: if they run around the clock, the overnight base load shows how much",
+      "Production lines and compressors starting together at the start of a shift",
+      "Cleaning and sanitation cycles (hot water, pumps): when they run"],
+    ask: ["the production and cleaning schedule", "the refrigeration and compressor equipment list", "any planned production increase"] },
+  property: { label: "Property portfolio", focus: [1, 6, 2, 3, 5, 4],
+    check: ["Each meter's rate class and contract terms, checked one by one; small meters are easy to overlook",
+      "Who pays each bill (landlord or tenant): that decides who keeps a saving and who must agree to a change",
+      "Vacant units and common areas (parkades, lighting, make-up air): what runs when no one is there"],
+    ask: ["a list of all Site IDs and who pays each bill", "the lease terms for utilities (who pays, recoveries)", "the retail contract(s) covering the meters"] },
+  dealership: { label: "Vehicle dealership", focus: [2, 6, 1, 3, 4, 5],
+    check: ["EV chargers for demo and customer vehicles: when they charge can set the monthly peak; load management can stagger them",
+      "Car wash, service-bay compressors and lifts: when they run together",
+      "Lot and showroom lighting: hours and controls"],
+    ask: ["a list of the EV chargers (kW each) and when they are used", "the car wash and service-bay hours", "any planned EV charger additions"] },
+  recreation: { label: "Recreation facility", focus: [2, 1, 6, 3, 5, 4],
+    check: ["Ice plant, pool pumps and ventilation: their schedules and the season each runs",
+      "Event days and tournaments: whether they set the monthly peak",
+      "Off-season use: what still runs when the ice or pool is out"],
+    ask: ["the facility schedule and season (ice in, ice out)", "the ice plant, pool and ventilation equipment list", "the event calendar for the past year"] },
+  municipal: { label: "Municipality", focus: [1, 6, 2, 3, 5, 4],
+    check: ["Each account's rate class: many small sites, each checked on its own",
+      "Street, park and area lighting accounts: list them separately; they are not building meters",
+      "Tax status: set it in the profile; the analyzer judges a municipality's equipment on simple payback (no tax credit or CCA)"],
+    ask: ["a list of all accounts and Site IDs", "the procurement and council approval process", "the retail contract covering the accounts"] },
+  housing: { label: "Housing provider", focus: [1, 6, 2, 3, 5, 4],
+    check: ["Common-area meters (hallways, parkades, elevators, make-up air) versus suite meters: which ones the provider pays",
+      "Parkade lighting and block heaters: on timers or controls?",
+      "Tax status: set it in the profile; a non-profit's equipment is judged on simple payback (no tax credit or CCA)"],
+    ask: ["a list of the common-area meters and Site IDs", "who pays the suite bills", "non-profit or charity status"] },
+};
+/** The sector that applies to a site: its facility type's sector, else the customer's. */
+C.sectorOf = (site, prof) => { const ft = (C.FACILITY_TYPES || {})[(site && site.facilityType) || ""]; const k = (ft && ft.sector) || (prof && prof.sector) || ""; return C.SECTORS[k] ? { key: k, ...C.SECTORS[k] } : null; };
+
+/** What each kind of input lets the plan check. Nothing here is a number; it decides what is said and asked for. */
+const HUF_DOC = "the Historical Usage File (15-minute data, requested from the wire owner with the customer's signed authorization)";
+C.INPUT_MODES = {
+  interval: { label: "15-minute meter data", can: ["rate class", "demand pattern and spikes", "power factor (where the data has kVA or kVAR)", "solar and battery sizing against the real load"], cant: [] },
+  huf_cumulative: { label: "Historical Usage File, cumulative meter (monthly reads)", can: ["rate class", "monthly use and billed demand", "seasonal pattern"],
+    cant: [{ what: "short demand spikes, timing of use and battery sizing", doc: "This meter records monthly reads only, so 15-minute data does not exist for it; ask the wire owner whether an interval meter can be installed" }] },
+  bills: { label: "monthly bills", can: ["rate class", "monthly use and billed demand", "seasonal pattern"],
+    cant: [{ what: "short demand spikes, timing of use and battery sizing", doc: HUF_DOC }] },
+  contract: { label: "retail contract only", can: ["contract end date and renewal timing", "early termination fee", "volume band", "energy price"],
+    cant: [{ what: "every saving: rate class, demand, power factor, solar and battery all need the usage history", doc: HUF_DOC }] },
+  none: { label: "no usage data or contract yet", can: [], cant: [{ what: "everything", doc: HUF_DOC }, { what: "the energy price and contract terms", doc: "the retail contract or a recent invoice" }] },
+};
+const hasContract = (site) => Object.keys(site.contractInfo || {}).length > 0;
+C.inputMode = function (sr) {
+  const site = sr.site || {}, files = site.files || [];
+  const key = sr.dataType === "interval" ? "interval"
+    : sr.dataType === "billing_period" ? (files.some((f) => f.dataType === "billing_period" && (f.huf || /Rule 010/.test(f.layout || ""))) ? "huf_cumulative" : "bills")
+    : hasContract(site) || ok(site.retailRate) ? "contract" : "none";
+  const M = C.INPUT_MODES[key];
+  return { key, label: M.label, can: M.can, cant: M.cant, usage: !!sr.dataType, contract: hasContract(site), price: ok(site.retailRate),
+    huf: files.some((f) => f.huf || /Rule 010/.test(f.layout || "")) };
+};
+/** What the retail contract on file states, each figure labelled MEASURED (read from the customer's document). */
+function contractFacts(site) {
+  const ci = site.contractInfo || {}; if (!hasContract(site) && !ok(site.retailRate)) return null;
+  const n = (x) => ok(x) && !isNaN(+x) ? +x : null;
+  return { site: site.name, siteId: site.id, termEnd: ci.term_end || null, exitFee: n(ci.exit_fee) !== null ? { v: n(ci.exit_fee), label: LBL.M } : null,
+    exitTerms: ci.early_termination || null, band: n(ci.volume_band_min_pct) !== null || n(ci.volume_band_max_pct) !== null ? { min: n(ci.volume_band_min_pct), max: n(ci.volume_band_max_pct), basis: ci.volume_band_basis || null } : null,
+    price: ok(site.retailRate) ? { v: +site.retailRate, label: LBL.M } : null };
+}
+
 /** When the steady-state saving of a demand measure starts in full: the last avoided peak has left the ratchet window. */
 function fullFrom(sr) {
   const I = sr.S && sr.S.isolated && sr.S.isolated.info; if (!I) return null;
@@ -463,8 +544,17 @@ function judge(it, value, R) {
 /** The plan for one analysis result. cfg: { rules } to try other thresholds. */
 C.plan = function (res, project, cfg = {}) {
   const R = { ...C.PLAN_RULES, ...(cfg.rules || {}) }, prof = C.profileOf(project);
-  const sites = (res.sites || []).filter((s) => s.opps || s.baseFwd);
+  // Step 5: only sites with usage data are analysed. A site with a contract only, or nothing, is listed with its input
+  // mode and never credited with a check (before, an empty site was reported as "rate class checked").
+  const allSites = res.sites || [], sites = allSites.filter((s) => s.dataType && (s.opps || s.baseFwd)), noUse = allSites.filter((s) => !sites.includes(s));
   const items = [], open = [], alternatives = [], coverage = [], combined = [];
+  const now = cfg.today ? Date.parse(cfg.today) : Date.now();
+  // retail contract terms (tool 1): a fixed price that ends within 12 months is a no-cost action, not priced
+  const renewal = (site, base) => { const ci = site.contractInfo || {}; if (!ci.term_end) return; const d = Date.parse(ci.term_end);
+    if (!isNaN(d) && d - now < 366 * 86400000) items.push({ ...base, key: `${site.id}_renewal`, tool: 1, group: "free", title: `Retail contract renewal before ${ci.term_end}`, category: "Administrative",
+      values: { annual: { v: null, label: null, basis: "Depends on the offers received" } }, cost: { v: 0, label: LBL.C }, payback: null, notPriced: true,
+      what: "Compare renewal offers before the fixed price ends", confidence: { level: "Medium", drops: [{ why: "No renewal offers yet", doc: "Retailer renewal offers" }] },
+      routes: [{ id: "performance", fit: "best", detail: "Procurement service." }], partner: "", watch: ["Notice period in the current contract"], risk: "", notes: [], next: "Request renewal offers." }); };
   for (const sr of sites) {
     const site = sr.site, opps = sr.opps || [], gaps = C.dataGaps(sr, project), so = (sr._opts || {}).solar || {};
     const ci = site.contractInfo || {}, has = (re) => opps.find((o) => re.test(o.key));
@@ -532,12 +622,7 @@ C.plan = function (res, project, cfg = {}) {
       Object.defineProperty(last, "_j", { value: { costV, costLbl, annualLbl, life, tax, kvar, o, sr, gaps, extra, so }, enumerable: false });
       judge(last, net, R);
     }
-    // ---- retail contract terms (tool 1): a fixed price that ends within 12 months is a no-cost action, not priced
-    if (ci.term_end) { const d = Date.parse(ci.term_end), now = cfg.today ? Date.parse(cfg.today) : Date.now();
-      if (!isNaN(d) && d - now < 366 * 86400000) items.push({ ...base, key: `${site.id}_renewal`, tool: 1, group: "free", title: `Retail contract renewal before ${ci.term_end}`, category: "Administrative",
-        values: { annual: { v: null, label: null, basis: "Depends on the offers received" } }, cost: { v: 0, label: LBL.C }, payback: null, notPriced: true,
-        what: "Compare renewal offers before the fixed price ends", confidence: { level: "Medium", drops: [{ why: "No renewal offers yet", doc: "Retailer renewal offers" }] },
-        routes: [{ id: "performance", fit: "best", detail: "Procurement service." }], partner: "", watch: ["Notice period in the current contract"], risk: "", notes: [], next: "Request renewal offers." }); }
+    renewal(site, base);
     // ---- battery vs scheduling (tool 5) when no battery is configured
     if (!has(/_battery$/)) {
       const pk = items.find((x) => x.siteId === site.id && x.tool === 2 && x.group === "free");
@@ -589,6 +674,15 @@ C.plan = function (res, project, cfg = {}) {
     say(4, "Carport, ground-mount and geothermal are not screened yet; CHP needs gas bills.", "open");
     say(6, "Import/export monitoring, maintenance and EV charging on load management are not evaluated yet.", "open");
   }
+  for (const sr of noUse) { const site = sr.site || {}, base = { site: site.name, siteId: site.id }, m = C.inputMode(sr);
+    renewal(site, base);
+    for (const [t] of C.PLAN_TOOLS) coverage.push({ ...base, tool: t, status: "open", text: t === 1 && m.key === "contract" ? "Contract on file; the rate class can't be checked without the usage history." : "Not checked: no usage data for this site yet." }); }
+  // step 5: each site's input mode and sector; the contract facts on file; open items in the order the sector puts the tools
+  const siteInfo = allSites.map((sr) => ({ site: sr.site.name, siteId: sr.site.id, mode: C.inputMode(sr), sector: C.sectorOf(sr.site, prof) }));
+  const contracts = allSites.map((sr) => contractFacts(sr.site)).filter(Boolean);
+  const psector = C.SECTORS[prof.sector] ? { key: prof.sector, ...C.SECTORS[prof.sector] } : null;
+  const rank = (x) => { const si = siteInfo.find((y) => y.siteId === x.siteId), f = si && si.sector ? si.sector.focus : null; return f ? f.indexOf(x.tool) : 0; };
+  if (siteInfo.some((x) => x.sector)) open.sort((a, b) => rank(a) - rank(b));
   const by = (g) => items.filter((x) => x.group === g);
   const ord = (x) => x.added ? x.added.order : 99;
   const free = by("free").sort((a, b) => a.site === b.site ? ord(a) - ord(b) || (b.values.annual.v || 0) - (a.values.annual.v || 0) : 0);
@@ -605,19 +699,27 @@ C.plan = function (res, project, cfg = {}) {
     || coverage.some((x) => x.siteId === sr.site.id && x.tool === t && x.status === "checked"));
   const done = CORE.filter(([t]) => ran(t)).map(([, n]) => n), notDone = CORE.filter(([t]) => !ran(t)).map(([, n]) => n);
   const list = (xs) => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
-  const nextDocs = [...new Set(open.map((x) => x.need).filter(Boolean).concat(notDone.length ? ["15-minute interval data (the Historical Usage File with interval readings)"] : []))];
-  const verdict = !sites.length || !combined.some((c) => ok(c.base)) ? { kind: "nodata", text: "Not enough data to tell yet: the bills could not be rebuilt." }
+  const missing = siteInfo.filter((x) => !x.mode.usage), names = (xs) => list(xs.map((x) => x.site));
+  const nextDocs = [...new Set([...missing.map((x) => `the Historical Usage File for ${x.site}`), ...missing.filter((x) => !x.mode.contract && !x.mode.price).map((x) => `the retail contract or a recent invoice for ${x.site}`),
+    ...open.map((x) => x.need).filter(Boolean), ...(sites.length && notDone.length ? ["15-minute interval data (the Historical Usage File with interval readings)"] : []),
+    ...[...new Set(siteInfo.filter((x) => x.mode.usage || x.mode.contract).map((x) => x.sector && x.sector.key).filter(Boolean))].flatMap((k) => C.SECTORS[k].ask)])];
+  const verdict = !sites.length ? (contracts.length ? { kind: "contract", text: `We have the retail contract${contracts.length > 1 ? "s" : ""} but no usage history yet, so savings can't be calculated. Below is what the contract${contracts.length > 1 ? "s show" : " shows"}.` }
+      : { kind: "nodata", text: "Not enough data to tell yet: no usage history is on file." })
+    : !combined.some((c) => ok(c.base)) ? { kind: "nodata", text: "Not enough data to tell yet: the bills could not be rebuilt." }
     : nothing ? { kind: "nothing", complete: !notDone.length,
       text: `Nothing needs fixing${notDone.length ? " in what the data lets us check" : ""}. We checked ${list(done) || "the bills"} and found nothing that would lower the bill enough to be worth doing.`
         + (nopay.length ? " The equipment we looked at does not pay for itself at this site." : "") + (notDone.length ? ` Checking ${list(notDone)} needs 15-minute interval data.` : "") }
     : { kind: "plan", text: `${free.filter((x) => !x.notPriced).length ? `${free.filter((x) => !x.notPriced).length} no-cost change${free.filter((x) => !x.notPriced).length > 1 ? "s" : ""}` : ""}${free.filter((x) => !x.notPriced).length && pays.length ? " and " : ""}${pays.length ? `${pays.length} equipment measure${pays.length > 1 ? "s" : ""} that pay${pays.length > 1 ? "" : "s"} for ${pays.length > 1 ? "themselves" : "itself"}` : ""} would lower the electricity bill by about ${moneyR(totalSaving)} [${combined.some((c) => c.label === LBL.A) ? LBL.A : LBL.C}] a year.` };
   if (verdict.kind === "plan" && !sites.every((sr) => ok(sr.site.retailRate))) verdict.text = verdict.text.replace("the electricity bill", "delivery charges");
+  if (sites.length && missing.length) verdict.text += ` ${names(missing)} ${missing.length > 1 ? "are" : "is"} not included yet: no usage history is on file.`;
   const fy = combined.some((c) => ok(c.firstYear)) ? combined.reduce((a, c) => a + (ok(c.firstYear) ? c.firstYear : c.saving || 0), 0) : null;
   // a plan built with core checks missing can't be more than Low: the missing checks are where savings would be found
-  if (notDone.length) { level = 0; docs.unshift("15-minute interval data (for " + list(notDone) + ")"); }
+  if (sites.length && notDone.length) { level = 0; docs.unshift("15-minute interval data (for " + list(notDone) + ")"); }
+  if (!sites.length) level = 0;
+  missing.forEach((x) => docs.unshift(`The usage history (HUF) for ${x.site}`));
   const energyIn = sites.every((sr) => ok(sr.site.retailRate));
   return applyGoal({ scope: energyIn ? "full" : "delivery", rules: R, verdict, groups: { free, pays, nopay }, combined, total: { base: totalBase, saving: totalSaving, firstYear: fy, after: totalBase - totalSaving, knownCost, label: combined.some((c) => c.label === LBL.A) ? LBL.A : LBL.C },
-    confidence: { level: ["Low", "Medium", "High"][level], docs, coreMissing: notDone }, next: nextDocs, open, alternatives, coverage, labels: LBL, routes: C.PLAN_ROUTES, tools: C.PLAN_TOOLS }, cfg.goal || prof.goal || "pay");
+    confidence: { level: ["Low", "Medium", "High"][level], docs, coreMissing: notDone }, next: nextDocs, open, alternatives, coverage, sites: siteInfo, contracts, sector: psector, labels: LBL, routes: C.PLAN_ROUTES, tools: C.PLAN_TOOLS }, cfg.goal || prof.goal || "pay");
 };
 
 C.planMonth = (ym) => monthName(ym);
@@ -640,6 +742,15 @@ C.planText = function (plan, view = "customer") {
   const G = plan.goal ? plan.goal.key : "pay", gf = (x) => { const t = C.goalFigure(x, G); return t ? `      For your goal: ${t}.` : null; };
   if (G !== "pay") L.push(`Your goal: ${plan.goal.label}.`);
   L.push(G !== "pay" ? plan.goal.text : plan.verdict.text, "");
+  // step 5: what each site's figures rest on; the limits of each input mode are internal
+  if (plan.sites && plan.sites.length) { const by = {}; plan.sites.forEach((x) => (by[x.mode.label] = by[x.mode.label] || []).push(x.site));
+    L.push(`Based on: ${Object.entries(by).map(([m, ss]) => `${m} (${ss.join(", ")})`).join("; ")}.`);
+    if (I) plan.sites.forEach((x) => x.mode.cant.forEach((c) => L.push(`  ${x.site}: can't check ${c.what} yet. Needs: ${c.doc}.`)));
+    L.push(""); }
+  if (plan.contracts && plan.contracts.length) { L.push("What the retail contract shows:");
+    plan.contracts.forEach((c) => L.push(`  ${c.site}: ${[c.termEnd ? `fixed price ends ${c.termEnd}` : "end date not on file", c.exitFee ? `early termination fee ${moneyR(c.exitFee.v)}${tag(c.exitFee.label)}` : c.exitTerms ? `early termination: ${c.exitTerms}` : null,
+      c.band ? `volume band ${ok(c.band.min) ? c.band.min : "—"}–${ok(c.band.max) ? c.band.max : "—"}% of plan${c.band.basis ? ` (${c.band.basis})` : ""}` : null, c.price ? `energy price $${c.price.v.toFixed(4)}/kWh${tag(c.price.label)}` : null].filter(Boolean).join("; ")}.`));
+    L.push(""); }
   const route = (x) => (x.routes || []).map((r) => C.PLAN_ROUTES[r.id].split(":")[0]).join(" / ");
   const sec = (n, title, xs, line) => { L.push(`${n}. ${title}`); if (!xs.length) L.push("   None."); xs.forEach((x, i) => L.push(...line(x, i))); L.push(""); };
   sec(1, "Changes that cost nothing", plan.groups.free, (x, i) => [
@@ -656,8 +767,10 @@ C.planText = function (plan, view = "customer") {
   sec(3, "Equipment that doesn't pay", plan.groups.nopay, (x, i) => [`   ${i + 1}. ${T(x)} (${x.site}): ${x.reason}`, ...(G === "esg" ? [gf(x)].filter(Boolean) : []),
     ...(I && x.routes && x.routes[0] && x.routes[0].incentives ? x.routes[0].incentives.map((r) => `      ${r.name}: ${r.v ? moneyR(r.v) + tag(r.label) : "—"} (applies: ${r.applies}; ${r.note})${r.exitCost ? `; exit cost ${r.exitCost.v !== null ? moneyR(r.exitCost.v) + tag(r.exitCost.label) : "not on file"}` : ""}`) : [])]);
   const what = plan.scope === "full" ? "Your electricity bill" : "Your delivery charges (the wire owner's part of the bill; retail energy is not included here)";
-  if (plan.total.saving > 0) L.push(`${what}: ${moneyR(plan.total.base)}${tag(LBL.C)} a year today; ${moneyR(plan.total.after)}${tag(plan.total.label)} with groups 1 and 2, a saving of ${moneyR(plan.total.saving)}${tag(plan.total.label)} a year${ok(plan.total.firstYear) ? ` (${moneyR(plan.total.firstYear)}${tag(plan.total.label)} in the first year, while earlier peaks still count in the demand ratchet)` : ""}. Each measure is counted on what the ones before it leave, so nothing is counted twice.`);
-  else L.push(`${what}: ${moneyR(plan.total.base)}${tag(LBL.C)} a year.`);
+  const part = (plan.sites || []).some((x) => !x.mode.usage) ? ` for the sites with usage data` : "";
+  if (["contract", "nodata"].includes(plan.verdict.kind)) { /* no bill to show: nothing was calculated */ }
+  else if (plan.total.saving > 0) L.push(`${what}${part}: ${moneyR(plan.total.base)}${tag(LBL.C)} a year today; ${moneyR(plan.total.after)}${tag(plan.total.label)} with groups 1 and 2, a saving of ${moneyR(plan.total.saving)}${tag(plan.total.label)} a year${ok(plan.total.firstYear) ? ` (${moneyR(plan.total.firstYear)}${tag(plan.total.label)} in the first year, while earlier peaks still count in the demand ratchet)` : ""}. Each measure is counted on what the ones before it leave, so nothing is counted twice.`);
+  else L.push(`${what}${part}: ${moneyR(plan.total.base)}${tag(LBL.C)} a year.`);
   const nx = [...(plan.next || []), ...((plan.goal && plan.goal.needs) || [])];
   if (nx.length) L.push("", `Next step: please send ${list2(nx)}.`);
   if (I) {
@@ -665,6 +778,10 @@ C.planText = function (plan, view = "customer") {
     plan.combined.forEach((c) => L.push(`  ${c.site}: standalone sum ${moneyR(c.sumStandalone)}, combined ${moneyR(c.saving)}, overlap removed ${moneyR(c.overlap)}${c.error ? " — " + c.error : ""}`));
     if (plan.open.length) { L.push("", "Not placed yet (needs information):"); plan.open.forEach((x) => L.push(`  - ${x.title} (${x.site})${x.value ? `, up to ${moneyR(x.value)}/yr` : ""}: needs ${x.need || "investigation"}`)); }
     if (plan.alternatives.length) { L.push("", "Alternatives considered:"); plan.alternatives.forEach((x) => L.push(`  - ${x.title} (${x.site}): ${x.why}`)); }
+    const secs = [...new Map([plan.sector, ...(plan.sites || []).map((x) => x.sector)].filter(Boolean).map((x) => [x.key, x])).values()];
+    secs.forEach((x) => { const ss = (plan.sites || []).filter((y) => y.sector && y.sector.key === x.key).map((y) => y.site);
+      L.push("", `Sector defaults: ${x.label}${ss.length ? ` (${ss.join(", ")})` : " (customer type)"}. Tools first: ${x.focus.map((t) => C.PLAN_TOOLS.find((y) => y[0] === t)[1].toLowerCase()).slice(0, 3).join(", ")}.`,
+        ...x.check.map((c) => `  Check: ${c}.`), `  Ask for: ${x.ask.join("; ")}.`); });
     L.push("", "Six tools (every site):"); for (const [t, n] of C.PLAN_TOOLS) { L.push(`  ${t} ${n}`);
       for (const r of C.planCoverage(plan, t)) L.push(`     - ${r.sites.join(", ")}: ${r.text}`); }
     L.push("", `Rules: pays = payback within ${plan.rules.paysYears} years, after the tax credit and CCA where the analyzer models them (solar), and within the equipment life; under ${moneyR(plan.rules.minAnnual)}/yr is not worth acting on. ${plan.rules.src}.`);
