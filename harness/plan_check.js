@@ -149,4 +149,16 @@ if(fs.existsSync(cj)) for(const [id,cs] of Object.entries(JSON.parse(fs.readFile
   ok(pl.coverage.some(x=>x.tool===6&&/Foods/.test(x.site)&&x.status==='checked'&&/EV/.test(x.text)) && base.coverage.some(x=>x.tool===6&&/no planned chargers/.test(x.text)), 'step6c: tool 6 coverage says EV evaluated or not entered');
   for(const g of Object.keys(C.GOALS)){ const t=C.planText(C.plan(er,ep,{goal:g}),'customer'); const m=(t.match(/\$[\d,]+(\.\d+)?(?![\d,.])/g)||[]).length, tg=(t.match(/\$[\d,]+(\.\d+)?(\/kVAR|\/kWh)? \[(MEASURED|CALCULATED|ASSUMED)\]/g)||[]).length; ok(m===tg, `step6c/${g}: unlabelled dollar figure with EV`); }
 }
+// ---- step 6d: carport / ground mount, geothermal and CHP screening lines; no saving claimed
+{ const dp=L.demoProject(ctx), dr=L.run(ctx,dp), pl=C.plan(dr,dp), c4=pl.coverage.filter(x=>x.tool===4);
+  ok(!c4.some(x=>/not screened yet/.test(x.text)), 'step6d: the old placeholder line is gone');
+  for(const sr of dr.sites.filter(x=>x._sd && x._sd.dataType)){ const mine=c4.filter(x=>x.siteId===sr.site.id);
+    ok(mine.length===3 && /^Carport/.test(mine[0].text) && /^Geothermal/.test(mine[1].text) && /^CHP/.test(mine[2].text), `step6d: ${sr.site.name} has the three screening lines`);
+    ok(mine.every(x=>!/\$/.test(x.text)), `step6d: ${sr.site.name} tool 4 lines carry no dollar figure`);
+    const kw=((sr._opts||{}).solar||{}).kwp; if(+kw>0) ok(new RegExp(`about ${Math.round(kw)} kW DC`).test(mine[0].text) && /roof age not entered/.test(mine[0].text), `step6d: ${sr.site.name} carport line uses the plan's solar size`);
+    const chp=(sr.opps||[]).some(o=>/_chp$/.test(o.key)); ok(chp ? /screened at \d+ kW/.test(mine[2].text) : /not screened|not a fit; the overnight base load is [\d.]+ kW \[MEASURED\]/.test(mine[2].text), `step6d: ${sr.site.name} CHP line matches the screening`); }
+  const dp2=L.demoProject(ctx); dp2.profile={...(dp2.profile||{}),roofAge:18}; const pl2=C.plan(L.run(ctx,dp2),dp2);
+  ok(pl2.coverage.some(x=>x.tool===4&&/roof age 18 years/.test(x.text)), 'step6d: an entered roof age is shown');
+  ok(Math.abs(pl.total.saving-pl2.total.saving)<0.01, 'step6d: roof age changes no saving');
+}
 console.log(`${checks} checks, ${fails} failed`); process.exit(fails?1:0);

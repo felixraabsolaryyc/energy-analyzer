@@ -388,6 +388,28 @@ C.INPUT_MODES = {
     cant: [{ what: "every saving: rate class, demand, power factor, solar and battery all need the usage history", doc: HUF_DOC }] },
   none: { label: "no usage data or contract yet", can: [], cant: [{ what: "everything", doc: HUF_DOC }, { what: "the energy price and contract terms", doc: "the retail contract or a recent invoice" }] },
 };
+// step 6d: carport / ground mount, geothermal and CHP screening. No saving is claimed for any of them:
+// each says what decides it and what a partner study needs. The roof's life is not assumed; only the entered age is shown.
+const chpWhy = (sr) => { const site = sr.site || {}, b = sr.profile && sr.profile.baseKw;
+  if (!sr._sd || !sr._sd.prof) return "CHP: not screened; needs 15-minute data for the overnight base load, 12 months of gas bills and the heat use.";
+  if (C.regionOf(site.wsp) === "BC") return "CHP: not screened for BC sites.";
+  if (!sr.engine) return "CHP: not screened; no verified tariff for this WSP to price the grid power it would replace.";
+  if (Number.isFinite(b) && b < C.CHP.minKw) return `CHP: not a fit; the overnight base load is ${b.toFixed(1)} kW [MEASURED], below the ${C.CHP.minKw} kW smallest unit [ASSUMED].`;
+  return "CHP: not screened.";
+};
+C.screenTool4 = function (sr, prof, opps) {
+  const out = [], so = ((sr && sr._opts) || {}).solar || {}, kwp = +so.kwp > 0 ? Math.round(+so.kwp) : null;
+  const age = prof && Number.isFinite(+prof.roofAge) && prof.roofAge !== null && prof.roofAge !== "" ? +prof.roofAge : null, T = C.SOLAR_METHOD.years;
+  out.push(kwp
+    ? { status: "open", text: `Carport or ground mount: worth comparing only if the roof can't hold about ${kwp} kW DC or won't last the ${T}-year solar term (roof age ${age === null ? "not entered" : age + " years"}). Needs the roof area or a design layout, and the roof's age and condition.` }
+    : { status: "open", text: "Carport or ground mount: not screened; no solar size for this site yet (needs 15-minute data or a design size)." });
+  out.push({ status: "open", text: "Geothermal: not screened. Needs 12 months of natural gas bills (heating GJ) and the heating and cooling equipment list; a partner study sizes it." });
+  const chp = (opps || []).find((o) => /_chp$/.test(o.key) && (!sr.site || o.site === sr.site.name));
+  out.push(chp
+    ? { status: "open", text: `CHP: screened at ${sr.S && sr.S.chp ? sr.S.chp.chpKw + " kW" : "the overnight base load"}; stays an investigation until 12 months of gas bills show the heat use, then a vendor quote.` }
+    : { status: "open", text: chpWhy(sr) });
+  return out;
+};
 const hasContract = (site) => Object.keys(site.contractInfo || {}).length > 0;
 C.inputMode = function (sr) {
   const site = sr.site || {}, files = site.files || [];
@@ -779,7 +801,7 @@ C.plan = function (res, project, cfg = {}) {
     if (!got(1).length) say(1, rates.length ? "Rate class: the alternatives need more information first." : sr.engine ? "Rate class: no cheaper class that the site qualifies for was found." : "Rates not checked: no verified tariff for this WSP.", rates.length ? "open" : "checked");
     if (!got(2).length && !open.some((x) => x.siteId === site.id && x.tool === 2)) say(2, sr.S && sr.S.isolated ? "Demand: no avoidable short spikes found; monthly peaks are part of normal operation." : "Demand: needs interval data to look for avoidable peaks.", sr.S && sr.S.isolated ? "checked" : "open");
     if (!got(3).length) { const pn = has(/_pf_none$/); say(3, pn ? pn.title + "." : sr.pf && sr.pf.energyPf ? `Power factor ${sr.pf.energyPf.toFixed(2)}: correction would save nothing worth doing.` : "Power factor: not measurable from this data.", pn || (sr.pf && sr.pf.energyPf) ? "checked" : "open"); }
-    say(4, "Carport, ground-mount and geothermal are not screened yet; CHP needs gas bills.", "open");
+    for (const l of C.screenTool4(sr, prof, opps)) say(4, l.text, l.status); // step 6d
     // step 6c: planned EV charging (from the site's own entry) and monitoring
     const evr = site.ev ? C.evImpact(sr, site.ev, view.opps) : null;
     if (evr) { evs.push({ ...base, ...evr });

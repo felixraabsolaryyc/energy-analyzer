@@ -40,7 +40,7 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 ```
 python3 build.py                       # writes dist/index.html (or refuses)
 node harness/bills_lock.js             # demo bills must be identical
-node harness/snapshot.js step6c        # 0 changed = no unintended change (engine, plan, goal, step 5, battery, solar sizing and EV values)
+node harness/snapshot.js step6d        # 0 changed = no unintended change (engine, plan, goal, step 5, battery, solar sizing, EV and screening values)
 node harness/plan_check.js             # plan rules, must end "0 failed"
 node harness/compare.js demo v0 current
 node harness/compare.js r1 v0 current  # needs private/
@@ -292,3 +292,12 @@ The solar yield reference (`C.SOLAR_REF`) and the quote cost curve (`C.SOLAR_COS
   - Rate re-classification when EV load changes the class (the warning covers the D300 case only).
   - EV for the "add load without a bigger service" goal: the service size isn't on file.
 
+
+## Step 6d: carport / ground mount, geothermal and CHP screening (`C.screenTool4` in `src/strategy_v2.js`)
+- Replaces the single "not screened yet" coverage line for tool 4 with three lines per site that has usage data. No saving is claimed for any of them.
+- Carport or ground mount: "worth comparing only if the roof can't hold about X kW DC or won't last the 25-year solar term". X is the plan's solar size (starter or design). Shows the profile's roof age when entered. No roof life is assumed.
+- Geothermal: not screened. Needs 12 months of gas bills (heating GJ) and the heating and cooling equipment list; partner study.
+- CHP: if the core screened it, says so and that it stays an investigation until gas bills show heat use. Otherwise gives the real reason: no 15-minute data, BC site, no verified tariff, or overnight base load (MEASURED) below `C.CHP.minKw` (ASSUMED).
+- These lines appear in the internal view's coverage only.
+- Checks: 648 pass. Against `step6c`: only `plan.coverage` entries changed (demo and the private case). Bills identical. Baseline `step6d` saved.
+- Open for Felix: geothermal and carport stay qualitative until a partner gives us screening rules we can cite.
