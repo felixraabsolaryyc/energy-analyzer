@@ -354,3 +354,16 @@ The solar yield reference (`C.SOLAR_REF`) and the quote cost curve (`C.SOLAR_COS
   - the partner's Excel or loan rate and term;
   - Solar YYC's own PPA terms (customer share, term, buyout), which would replace the 25% target;
   - whether partner figures should ever appear in the customer view.
+
+## Source watch (`harness/source_watch.js`, `harness/sources.json`, `harness/source_state.json`)
+- Felix (Dec 17): "make sure you regularly scan all the pages and sources that we need for our analysis" and "these numbers you need to keep up to date yourself".
+- **What it watches:** `sources.json` lists 21 official sources: the ENMAX, FortisAlberta and EPCOR tariff pages; the AUC copies of the ENMAX rate schedule and transmission rider; ATCO's 2026 price schedules and Rider S, plus the dated 2027 files to watch for; Calgary LAF; AESO annual statistics; three Solar Club pages; Red Deer, Lethbridge and Medicine Hat; the CRA Clean Technology ITC page; Ponoka.
+- **How a page is compared:** it's reduced to its document links (with their titles) and the figures with units in its text, so timestamps don't count as changes. Files are compared by SHA-256. "Probe" sources are dated files not yet published; the run that first finds them flags them.
+- **Reverse check:** every ENMAX document the tool cites must still be listed on enmax.com/tariffs. The 2024 LAF document is kept as history and excluded.
+- **Run it:** `node harness/source_watch.js` prints the report and saves the state (`--dry` doesn't save). Exit code 3 means something changed.
+- **It changes no figure.** A changed source is opened and read. A figure is updated only from the official document, with its source, effective date and retrieved date, plus a change-log entry and the full tests.
+- **Baseline 2026-12-17:** 19 of 21 sources load. The tool's ENMAX figures are the current ones (Oct 1, 2026 schedule = "current distribution tariff"); no 2027 schedule is posted yet; ATCO's Oct 2026 / Jan 2027 Rider S and 2027 price schedules aren't published yet.
+- **Not reachable from here:**
+  - canada.ca refuses connections from this environment (ITC rate stays as in 02 Method and defaults);
+  - ponoka.ca is not on the allowed hosts.
+- **Weekly scheduled task:** runs the watch in a fresh session, updates figures that changed from the official documents, tests, pushes, and sends Felix a summary.

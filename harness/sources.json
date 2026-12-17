@@ -1,0 +1,115 @@
+[
+ {
+  "id": "enmax_tariffs",
+  "url": "https://www.enmax.com/tariffs",
+  "feeds": "ENMAX distribution and transmission rates (D100\u2013D600), riders, Terms & Conditions"
+ },
+ {
+  "id": "fortis_rates",
+  "url": "https://www.fortisalberta.com/customer-service/rates-and-billing/rates-options-and-riders",
+  "feeds": "FortisAlberta rates, options and riders schedules"
+ },
+ {
+  "id": "epcor_tariffs",
+  "url": "https://www.epcor.com/ca/en/ab/edmonton/account/rates/special-fees-charges/electricity-tariffs.html",
+  "feeds": "EPCOR system access service tariff and riders"
+ },
+ {
+  "id": "auc_enmax_rate_schedule",
+  "url": "https://media.auc.ab.ca/prd-wp-uploads/Shared%20Documents/Rates/ENMAXPower-RateSchedule.pdf",
+  "feeds": "ENMAX Power rate schedule as filed with the AUC",
+  "kind": "file"
+ },
+ {
+  "id": "auc_enmax_tx_rider",
+  "url": "https://media.auc.ab.ca/prd-wp-uploads/Shared%20Documents/Rates/ENMAXQuarterlyTransmissionRider.pdf",
+  "feeds": "ENMAX quarterly transmission rider (AUC)",
+  "kind": "file"
+ },
+ {
+  "id": "atco_price_schedules_2026",
+  "url": "https://electric.atco.com/content/dam/atco-electric-website/en-ca/assets/understanding-rates/2026-01-01-atco-electric-price-schedules.pdf",
+  "feeds": "ATCO Electric price schedules (2026)",
+  "kind": "file"
+ },
+ {
+  "id": "atco_rider_s_2026q3",
+  "url": "https://electric.atco.com/content/dam/atco-electric-website/en-ca/assets/understanding-rates/2026-07-01-rider-s.pdf",
+  "feeds": "ATCO Rider S (latest the tool cites)",
+  "kind": "file"
+ },
+ {
+  "id": "atco_rider_s_2026q4",
+  "url": "https://electric.atco.com/content/dam/atco-electric-website/en-ca/assets/understanding-rates/2026-10-01-rider-s.pdf",
+  "feeds": "ATCO Rider S, Oct 2026 (watch for publication)",
+  "kind": "probe"
+ },
+ {
+  "id": "atco_rider_s_2027q1",
+  "url": "https://electric.atco.com/content/dam/atco-electric-website/en-ca/assets/understanding-rates/2027-01-01-rider-s.pdf",
+  "feeds": "ATCO Rider S, Jan 2027 (watch for publication)",
+  "kind": "probe"
+ },
+ {
+  "id": "atco_price_schedules_2027",
+  "url": "https://electric.atco.com/content/dam/atco-electric-website/en-ca/assets/understanding-rates/2027-01-01-atco-electric-price-schedules.pdf",
+  "feeds": "ATCO Electric price schedules, 2027 (watch for publication)",
+  "kind": "probe"
+ },
+ {
+  "id": "calgary_laf",
+  "url": "https://www.calgary.ca/LAF",
+  "feeds": "City of Calgary Local Access Fee (C.CALGARY_LAF)"
+ },
+ {
+  "id": "aeso_annual",
+  "url": "https://www.aeso.ca/market/market-and-system-reporting/annual-market-statistic-reports/",
+  "feeds": "AESO pool price averages (C.AESO_POOL)"
+ },
+ {
+  "id": "solarclub_home",
+  "url": "https://solarclub.ca/",
+  "feeds": "Solar Club HI/LO rates and cash back (C.SOLAR_CLUB)"
+ },
+ {
+  "id": "solarclub_spotpower",
+  "url": "https://solarclub.ca/energy-marketer/spotpower/",
+  "feeds": "Solar Club HI/LO and variable rates (C.SOLAR_CLUB)"
+ },
+ {
+  "id": "solarclub_faq",
+  "url": "https://solarclub.ca/faq/",
+  "feeds": "Solar Club eligibility rules and cash back (C.SOLAR_CLUB)"
+ },
+ {
+  "id": "reddeer_rates",
+  "url": "https://www.reddeer.ca/city-services/electric-light-and-power/understanding-your-electricity-bill-and-meter/delivery-rates-and-charges/",
+  "feeds": "Red Deer delivery rates"
+ },
+ {
+  "id": "reddeer_tariff",
+  "url": "https://www.reddeer.ca/city-services/electric-light-and-power/understanding-your-electricity-bill-and-meter/tariff-schedules/",
+  "feeds": "Red Deer tariff schedules"
+ },
+ {
+  "id": "lethbridge_tariff",
+  "url": "https://www.lethbridge.ca/media-manager/media-pages/bylaws/electric-distribution-tariff-bylaw",
+  "feeds": "Lethbridge electric distribution tariff bylaw"
+ },
+ {
+  "id": "medicinehat_brochure",
+  "url": "https://www.medicinehat.ca/media/vhua0uvl/2026-utility-rate-brochure.pdf",
+  "feeds": "Medicine Hat utility rates",
+  "kind": "file"
+ },
+ {
+  "id": "cra_clean_tech_itc",
+  "url": "https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/corporations/business-tax-credits/clean-economy-itc/clean-technology-itc.html",
+  "feeds": "Clean Technology Investment Tax Credit rate (C.SOLAR_METHOD.itcRate)"
+ },
+ {
+  "id": "ponoka_electric",
+  "url": "https://www.ponoka.ca/p/electrical-services",
+  "feeds": "Ponoka electric rates (host ponoka.ca not yet allowed)"
+ }
+]
