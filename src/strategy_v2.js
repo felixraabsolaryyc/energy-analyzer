@@ -542,6 +542,56 @@ function judge(it, value, R) {
   it.reason = `${T(value, J.annualLbl)} a year${it.added ? " added after the measures above it" : ""} against ${T(J.costV, J.costLbl)} installed: ${pbTxt} to pay back${how} [${it.payback.label}]${basis === "after_tax" ? ` (${yrs(simple)} before them)` : ""}${J.life && pb > J.life ? `, longer than its ${J.life}-year life` : ""}.`;
 }
 /** The plan for one analysis result. cfg: { rules } to try other thresholds. */
+/* ------------------------------------------------------------------ step 6a: battery sizing with a break-even price */
+/** Felix, 2026-12-17: no battery price yet, so a battery is sized and given the highest installed price at which it would
+ *  still pay back within the plan's years. Nothing here is a battery cost. Efficiency and charge window are the
+ *  simulator's own defaults and are labelled as such. Shave steps are a screen of sizes, not a recommendation. */
+C.BATTERY_SIZING = { steps: [0.05, 0.1, 0.2, 0.3], rte: 0.88, socMin: 0.1, socMax: 0.95,
+  src: "Round-trip efficiency 88% and a 10–95% charge window are the analyzer's simulation defaults, not a supplier figure: replace them with the supplier's specification" };
+/** Sizes a battery on the load left after the plan's other measures (rate change, scheduling the spikes, power factor, solar),
+ *  so it is never credited with peaks those already remove. For each shave step: the power and energy needed on the trailing
+ *  year's worst day, then the bill with that battery under the realistic controller (no foresight) and under perfect foresight
+ *  (upper bound). The saving is what the battery adds to the plan; break-even = that saving × the plan's payback years. */
+C.batterySizing = function (sr, planOpps, R) {
+  const sd = sr._sd, opts = sr._opts || {}, unit = sr.unit, B = C.BATTERY_SIZING;
+  if (!sd || !sd.prof || !sd.engine || !sr.baseFwd || !unit || !sd.ttm || !sd.ttm.length) return null;
+  if (unit !== "kW" && !sd.prof.Q.some((q) => !isNaN(q))) return null;
+  const rateO = planOpps.find((o) => /_rate_/.test(o.key) && o.combine && o.combine.rate), alt = rateO ? rateO.combine.rate : null, rd = opts.rateDate;
+  const mods = ORDER.slice(1).map(([id]) => id).filter((id) => id !== "battery" && planOpps.some((o) => sfx(o.key) === id || o.key.endsWith("_" + id))).map((id) => id === "peaks" ? "isolated" : id);
+  const ck = JSON.stringify([mods, alt, R.paysYears]);
+  if (sr._batt && sr._batt.k === ck) return sr._batt.v;
+  let prof = sd.prof; for (const m of mods) prof = C.applyMod(m, prof, opts, unit)[0];
+  const cal = C.calFields(prof), h = prof.interval / 60, s0 = sd.ttm[0].start, n = prof.P.length;
+  const Qv = (i) => unit === "kW" || isNaN(prof.Q[i]) ? 0 : prof.Q[i], Sv = (i) => unit === "kW" ? prof.P[i] : Math.hypot(prof.P[i], Qv(i));
+  const months = new Map(); for (let i = 0; i < n; i++) if (cal.day[i] >= s0) { const m = cal.mon[i]; if (!months.has(m)) months.set(m, []); months.get(m).push(i); }
+  if (!months.size) return null;
+  const top = Math.max(...[...months.values()].map((ix) => Math.max(...ix.map(Sv))));
+  const steps = [...new Set(B.steps.map((f) => Math.max(1, Math.round(top * f))))];
+  const run = (bat, perfect) => C.scenario(sd, (p) => { let x = p; for (const m of mods) x = C.applyMod(m, x, opts, unit)[0];
+    if (bat) x = (perfect ? C.M.battery(x, bat.kw, bat.kwh, B.rte, B.socMin, B.socMax, unit) : C.M.batteryCtl(x, bat.kw, bat.kwh, B.rte, B.socMin, B.socMax, unit))[0]; return [x, {}]; },
+    bat ? `Battery ${bat.kw} kW / ${bat.kwh} kWh after the plan` : "Plan without a battery", rd, alt, mods.includes("pf"), mods.includes("isolated") ? C.dropPriorEvents(unit) : undefined);
+  const planOnly = run(null).steady.annual;
+  const sizes = steps.map((X) => {
+    let kw = 0, ok2 = true; const dayE = new Map();
+    for (const ix of months.values()) { const cap = Math.max(...ix.map(Sv)) - X;
+      for (const i of ix) { if (Sv(i) <= cap) continue; const q = Qv(i); if (q >= cap) { ok2 = false; continue; }
+        const need = prof.P[i] - (unit === "kW" ? cap : Math.sqrt(cap * cap - q * q)); kw = Math.max(kw, need); dayE.set(cal.day[i], (dayE.get(cal.day[i]) || 0) + need * h); } }
+    if (!ok2) return { reduction: X, unit, feasible: false, why: `Reactive power alone is above the target in some intervals: a battery can't take ${X} ${unit} off the peak without power factor correction` };
+    const worst = Math.max(0, ...dayE.values()), bat = { kw: Math.ceil(kw), kwh: Math.ceil(worst / (B.socMax - B.socMin) / Math.sqrt(B.rte)) };
+    const added = run(bat, false).steady.annual - planOnly, be = added > 0 ? added * R.paysYears : 0;
+    return { reduction: X, unit, feasible: true, kw: bat.kw, kwh: bat.kwh, worstDayKwh: worst, days: dayE.size,
+      added: { v: added, label: LBL.A }, upper: null, breakEven: { v: be, label: LBL.A }, perKwh: { v: bat.kwh ? be / bat.kwh : null, label: LBL.A } };
+  });
+  const ok3 = sizes.filter((x) => x.feasible && x.added.v > 0);
+  const best = ok3.length ? ok3.reduce((a, x) => x.perKwh.v > a.perKwh.v ? x : a) : null;
+  if (best) best.upper = { v: run({ kw: best.kw, kwh: best.kwh }, true).steady.annual - planOnly, label: LBL.A }; // perfect foresight: the most this size could add
+  const out = { after: mods.map((m) => ({ isolated: "scheduling the spikes", pf: "power factor correction", solar: "solar" })[m]).concat(alt ? [`the move to ${alt}`] : []),
+    top: { v: top, label: mods.length ? LBL.C : LBL.M }, unit, sizes, best, maxAdded: Math.max(0, ...sizes.filter((x) => x.feasible).map((x) => x.added.v)), years: R.paysYears, assumptions: B.src,
+    note: "Battery power and energy cover the worst day of the trailing year for each shave, assuming a full battery at the start of each day. The best size is the one with the highest break-even price per kWh; small systems carry fixed costs (inverter, installation), so compare each break-even with a quote for that size. Degradation, battery life and any service contract are not modelled (they need the supplier's warranty and offer)." };
+  Object.defineProperty(sr, "_batt", { value: { k: ck, v: out }, configurable: true, enumerable: false });
+  return out;
+};
+
 C.plan = function (res, project, cfg = {}) {
   const R = { ...C.PLAN_RULES, ...(cfg.rules || {}) }, prof = C.profileOf(project);
   // Step 5: only sites with usage data are analysed. A site with a contract only, or nothing, is listed with its input
@@ -623,13 +673,6 @@ C.plan = function (res, project, cfg = {}) {
       judge(last, net, R);
     }
     renewal(site, base);
-    // ---- battery vs scheduling (tool 5) when no battery is configured
-    if (!has(/_battery$/)) {
-      const pk = items.find((x) => x.siteId === site.id && x.tool === 2 && x.group === "free");
-      if (pk) items.push({ ...base, key: `${site.id}_battery_vs_schedule`, tool: 5, group: "nopay", title: "Battery for peak shaving", category: "Equipment", values: { annual: { v: null, label: null } },
-        cost: { v: null, label: null }, payback: null, what: "Battery storage", reason: "Not needed: scheduling the loads that cause the spikes removes the same peaks for free.", confidence: { level: "High", drops: [] }, routes: [], watch: [], risk: "", notes: [], next: "" });
-      else coverage.push({ ...base, tool: 5, status: "open", text: sr.S && sr.S.screen ? `Battery not sized: shaving ${sr.S.screen.map((x) => `${x.reduction} ${sr.unit || "kW"} needs about ${Math.round(x.energy)} kWh on the worst day`).join("; ")}. A battery price is needed to test it.` : "Battery not evaluated: needs interval data and a battery price." });
-    }
     // ---- combined bill: the stack, restricted to this plan's free and pays measures. Equipment is then judged on what it adds
     // inside the plan; anything that stops paying leaves and the stack is run again (at most three rounds).
     const mine = () => items.filter((x) => x.siteId === site.id);
@@ -653,6 +696,22 @@ C.plan = function (res, project, cfg = {}) {
       let moved = false;
       for (const it of mine().filter((x) => x.group === "pays" && x._j && x.added)) { judge(it, it.added.v, R); if (it.group !== "pays") moved = true; }
       if (!moved) break;
+    }
+    // ---- battery (tool 5) when none is configured: sized on what the plan leaves (step 6a). No price yet, so it is never
+    // placed in a group as paying; it is "not placed yet" with a break-even price, or "doesn't pay" if it adds under the floor.
+    if (!has(/_battery$/)) {
+      const pk = items.find((x) => x.siteId === site.id && x.tool === 2 && x.group === "free"), bs = C.batterySizing(sr, view.opps, R);
+      const nop = (reason) => items.push({ ...base, key: `${site.id}_battery_vs_schedule`, tool: 5, group: "nopay", title: "Battery for peak shaving", category: "Equipment", values: { annual: { v: null, label: null } },
+        cost: { v: null, label: null }, payback: null, what: "Battery storage", reason, battery: bs, confidence: { level: "High", drops: [] }, routes: [], watch: [], risk: "", notes: [], next: "" });
+      if (bs && bs.best && bs.maxAdded >= R.minAnnual) { const b = bs.best;
+        open.push({ ...base, key: `${site.id}_battery_sizing`, tool: 5, title: `Battery for peak shaving: about ${b.kw} kW / ${b.kwh} kWh to take ${b.reduction} ${b.unit} off each monthly peak`, value: b.added.v,
+          why: `Sized on the load left after ${bs.after.length ? (bs.after.length < 2 ? bs.after[0] : bs.after.slice(0, -1).join(", ") + " and " + bs.after[bs.after.length - 1]) : "today's bills"}. No battery price yet: it pays back within ${R.paysYears} years if installed for under ${moneyR(b.breakEven.v)} [${b.breakEven.label}] (${moneyR(b.perKwh.v)}/kWh).`,
+          need: "an installed battery quote for the sizes screened", internal: true, next: "Ask a battery supplier to quote the sizes screened, with warranty, efficiency and any service contract.", battery: bs }); }
+      else if (bs && pk) nop(`Not needed: scheduling the loads that cause the spikes removes them for free; a battery would add ${bs.maxAdded > 0 ? `at most ${moneyR(bs.maxAdded)} [${LBL.A}]` : "nothing"} a year on top.`);
+      else if (bs) nop(`A battery would save ${bs.maxAdded > 0 ? `at most ${moneyR(bs.maxAdded)} [${LBL.A}]` : "nothing"} a year here: under the ${moneyR(R.minAnnual)} a year worth acting on.`);
+      else if (pk) nop("Not needed: scheduling the loads that cause the spikes removes the same peaks for free.");
+      else if (sr._sd && sr._sd.prof && !sr.unit) coverage.push({ ...base, tool: 5, status: "checked", text: `Battery: rate ${site.rate || ""} is not billed on demand, so there is no peak charge for a battery to lower.` });
+      else coverage.push({ ...base, tool: 5, status: "open", text: "Battery not evaluated: needs 15-minute data (monthly figures have no load shape to size it on)." });
     }
     // goal figures: stacked measures from the stack's bill periods (so they add up), the rest from their own scenario
     { const sp = stk.steps || [], basePer = sp.length ? sp[0].periods.map((x) => ({ prop: x.base, propKva: x.baseKva, propKwh: x.baseKwh })) : null;
@@ -701,7 +760,7 @@ C.plan = function (res, project, cfg = {}) {
   const list = (xs) => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
   const missing = siteInfo.filter((x) => !x.mode.usage), names = (xs) => list(xs.map((x) => x.site));
   const nextDocs = [...new Set([...missing.map((x) => `the Historical Usage File for ${x.site}`), ...missing.filter((x) => !x.mode.contract && !x.mode.price).map((x) => `the retail contract or a recent invoice for ${x.site}`),
-    ...open.map((x) => x.need).filter(Boolean), ...(sites.length && notDone.length ? ["15-minute interval data (the Historical Usage File with interval readings)"] : []),
+    ...open.filter((x) => !x.internal).map((x) => x.need).filter(Boolean), ...(sites.length && notDone.length ? ["15-minute interval data (the Historical Usage File with interval readings)"] : []),
     ...[...new Set(siteInfo.filter((x) => x.mode.usage || x.mode.contract).map((x) => x.sector && x.sector.key).filter(Boolean))].flatMap((k) => C.SECTORS[k].ask)])];
   const verdict = !sites.length ? (contracts.length ? { kind: "contract", text: `We have the retail contract${contracts.length > 1 ? "s" : ""} but no usage history yet, so savings can't be calculated. Below is what the contract${contracts.length > 1 ? "s show" : " shows"}.` }
       : { kind: "nodata", text: "Not enough data to tell yet: no usage history is on file." })
@@ -731,6 +790,15 @@ C.planCoverage = function (plan, t) {
   for (const x of plan.alternatives.filter((x) => toolOf(x.key) === t)) put(x.site, `Considered: ${x.title} (${x.why})`);
   for (const x of plan.coverage.filter((x) => x.tool === t)) put(x.site, (x.status === "open" ? "OPEN: " : "") + x.text);
   return rows;
+};
+/** Battery sizing lines for the internal view (step 6a). */
+C.batteryLines = function (bs) {
+  if (!bs) return [];
+  const tag = (l) => l ? ` [${l}]` : "", L = [`Battery sizing, on the load left after ${bs.after.length ? bs.after.join(", ") : "today's bills"} (highest monthly peak ${Math.round(bs.top.v)} ${bs.unit}${tag(bs.top.label)}):`];
+  for (const x of bs.sizes) L.push(x.feasible ? `  Take ${x.reduction} ${x.unit} off each monthly peak: about ${x.kw} kW / ${x.kwh} kWh (worst day ${Math.round(x.worstDayKwh)} kWh, used on ${x.days} days); adds ${moneyR(x.added.v)}${tag(x.added.label)} a year; pays back in ${bs.years} years if installed for under ${moneyR(x.breakEven.v)}${tag(x.breakEven.label)} (${moneyR(x.perKwh.v)}/kWh)${x === bs.best ? " ← best" : ""}${x === bs.best && x.upper ? `; up to ${moneyR(x.upper.v)}${tag(x.upper.label)} a year with perfect forecasting` : ""}`
+    : `  Take ${x.reduction} ${x.unit} off: not possible. ${x.why}.`);
+  L.push(`  ${bs.assumptions}. ${bs.note}`);
+  return L;
 };
 /** Plain-text views of a plan. "customer": numbers with their basis, no open questions, risks or confidence notes.
  *  "internal": everything, including what would raise confidence and what partners must confirm. */
@@ -776,7 +844,9 @@ C.planText = function (plan, view = "customer") {
   if (I) {
     L.push("", `Plan confidence: ${plan.confidence.level}.${plan.confidence.docs.length ? " Raised by: " + plan.confidence.docs.join("; ") + "." : ""}`);
     plan.combined.forEach((c) => L.push(`  ${c.site}: standalone sum ${moneyR(c.sumStandalone)}, combined ${moneyR(c.saving)}, overlap removed ${moneyR(c.overlap)}${c.error ? " — " + c.error : ""}`));
-    if (plan.open.length) { L.push("", "Not placed yet (needs information):"); plan.open.forEach((x) => L.push(`  - ${x.title} (${x.site})${x.value ? `, up to ${moneyR(x.value)}/yr` : ""}: needs ${x.need || "investigation"}`)); }
+    if (plan.open.length) { L.push("", "Not placed yet (needs information):"); plan.open.forEach((x) => { L.push(`  - ${x.title} (${x.site})${x.value ? `, up to ${moneyR(x.value)}/yr` : ""}: needs ${x.need || "investigation"}`);
+      if (x.battery) L.push(...C.batteryLines(x.battery).map((y) => "    " + y)); }); }
+    plan.groups.nopay.filter((x) => x.battery).forEach((x) => L.push("", `${x.site}:`, ...C.batteryLines(x.battery).map((y) => "  " + y)));
     if (plan.alternatives.length) { L.push("", "Alternatives considered:"); plan.alternatives.forEach((x) => L.push(`  - ${x.title} (${x.site}): ${x.why}`)); }
     const secs = [...new Map([plan.sector, ...(plan.sites || []).map((x) => x.sector)].filter(Boolean).map((x) => [x.key, x])).values()];
     secs.forEach((x) => { const ss = (plan.sites || []).filter((y) => y.sector && y.sector.key === x.key).map((y) => y.site);

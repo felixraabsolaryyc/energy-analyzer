@@ -19,7 +19,7 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 | `harness/golden_demo_current.json` | Demo baseline from the current engine | yes |
 | `harness/golden_demo_step2.json` | Demo baseline after step 2: engine values plus the plan | yes |
 | `harness/plan.js` | Prints the plan: `node harness/plan.js demo customer` or `... r1 internal` | yes |
-| `harness/plan_check.js` | Plan checks (579, including every goal and step 5): group rules and order, lines add up, labels, customer/internal split, six-tool coverage, a "nothing to fix" case, contract-only and empty sites, sector defaults | yes |
+| `harness/plan_check.js` | Plan checks (599, including every goal, step 5 and battery sizing): group rules and order, lines add up, labels, customer/internal split, six-tool coverage, a "nothing to fix" case, contract-only and empty sites, sector defaults | yes |
 | `harness/smoke.js` | Opens the built page in Chromium, runs the demo, opens the Development tab, reports page errors | yes |
 | `harness/run.js` | One-off run on any HUF (output goes to `private/scratch/`) | yes |
 | `private/` | Real customer files, their baselines, outputs and notes | **no** (git-ignored) |
@@ -40,7 +40,7 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 ```
 python3 build.py                       # writes dist/index.html (or refuses)
 node harness/bills_lock.js             # demo bills must be identical
-node harness/snapshot.js step5         # 0 changed = no unintended change (engine, plan, goal and step 5 values)
+node harness/snapshot.js step6a        # 0 changed = no unintended change (engine, plan, goal, step 5 and battery values)
 node harness/plan_check.js             # plan rules, must end "0 failed"
 node harness/compare.js demo v0 current
 node harness/compare.js r1 v0 current  # needs private/
@@ -209,4 +209,33 @@ Full figures for R1 are in `private/` (not committed).
   - Reading the contract's notice period. It is still a watch item.
   - Comparing the contract's energy price with the market. That needs a market source.
   - Numeric sector benchmarks (option B).
+
+## Step 6a: battery sizing with a break-even price (`C.batterySizing`, `C.BATTERY_SIZING` in `src/strategy_v2.js`)
+**Rule (Felix, Dec 17):** no battery price yet. The battery is sized and given the highest installed price at which it would pay back within the plan's 10 years. The analyzer holds no battery cost.
+
+- **When it runs:** a site with 15-minute data and a demand-billed rate, with no battery configured by hand.
+- **Load it sizes on:** what the plan leaves after its other measures, in stack order (rate change, scheduling the spikes, power factor, solar). A battery is never credited with peaks scheduling already removes.
+- **Sizes screened:** 5, 10, 20 and 30% of the highest monthly peak on that load (a screen, not a recommendation). For each:
+  - **kW:** the largest cut needed in any interval. For kVA rates the reactive power is kept, so it needs a bit more kW than kVA.
+  - **kWh:** the worst day's shaved energy ÷ the 85% usable window ÷ √0.88 (discharge loss).
+  - **Saving added:** the plan's bills with and without the battery, realistic controller (no foresight). The perfect-foresight upper bound is shown for the best size.
+  - **Break-even:** saving added × 10 years, in total and per kWh. "Best" = the highest break-even per kWh.
+- **Labels:** ASSUMED, because 88% round-trip efficiency and the 10–95% charge window are the simulator's defaults, not a supplier's figures.
+- **Where it shows:**
+  - Adds $100 a year or more → "not placed yet" (internal), with the sizing table and "needs an installed battery quote". The quote is ours to get, so it isn't in the customer's next step.
+  - Adds less → "doesn't pay", with the reason.
+  - It is never placed in group 1 or 2, so the combined saving is unchanged.
+- **What changed:**
+  - The demo plant and case R1 no longer say "scheduling removes the same peaks for free": after scheduling, a battery could still shave normal peaks. Both now show the sizing (R1: break-even about $93–157 per kWh).
+  - Monthly-bill sites say a battery needs 15-minute data. A rate without a demand charge says so.
+- **Tests:**
+  - Each sized battery, run with perfect foresight on the same post-plan load, reaches its stated shave in every month.
+  - Break-even arithmetic, labels, best choice, customer view clean, combined saving unchanged.
+  - Snapshot against `step5`: only battery fields changed (the "not needed" line removed, sizing added, 3 coverage texts).
+  - New baseline `step6a`.
+- **Runtime:** the first plan takes about 1.6 s on the demo (was 0.5 s). Other goals reuse the sizing.
+- **Not built:**
+  - Backup power (needs the critical-load list).
+  - Battery life and degradation (need the supplier's warranty).
+  - Battery under the "Keep the operation running" goal.
 

@@ -100,4 +100,24 @@ if(fs.existsSync(cj)) for(const [id,cs] of Object.entries(JSON.parse(fs.readFile
   const pf=C.plan(L.run(ctx,ft),ft); ok(pf.sites[0].sector.key==='recreation' && pf.sites[1].sector.key==='municipal', 'step5: facility type sector overrides the customer type');
   ok(pd.open.every((x,i,a)=>!i||pd.sites.find(s=>s.siteId===a[i-1].siteId).sector.focus.indexOf(a[i-1].tool)<=pd.sites.find(s=>s.siteId===x.siteId).sector.focus.indexOf(x.tool)), 'step5: open items follow the sector order');
 }
+// ---- step 6a: battery sizing with a break-even price (no battery price on file)
+{ const dp=L.demoProject(ctx), dr=L.run(ctx,dp), pl=C.plan(dr,dp), cust=C.planText(pl,'customer');
+  const bo=pl.open.filter(x=>x.battery); ok(bo.length===1 && /Foods/.test(bo[0].site), 'step6a: demo plant battery sized and not placed yet');
+  ok(![...pl.groups.free,...pl.groups.pays].some(x=>x.tool===5), 'step6a: an unpriced battery is never in group 1 or 2');
+  ok(!/battery quote/i.test(cust) && !/Battery sizing/.test(cust), 'step6a: battery sizing and its quote stay out of the customer view');
+  const bs=bo[0].battery, sr=dr.sites.find(x=>/Foods/.test(x.site.name)), unit=sr.unit;
+  ok(bs.after.includes('scheduling the spikes'), 'step6a: battery sized after the scheduling fix (no double counting)');
+  for(const x of bs.sizes.filter(y=>y.feasible)){
+    ok(Math.abs(x.breakEven.v-Math.max(0,x.added.v)*pl.rules.paysYears)<0.01 && Math.abs(x.perKwh.v-x.breakEven.v/x.kwh)<0.01, `step6a: break-even arithmetic ${x.reduction}`);
+    ['added','breakEven','perKwh'].forEach(k=>ok(x[k].label==='ASSUMED', `step6a: ${k} labelled ASSUMED`));
+    // the sized battery, run with perfect foresight on the same post-plan load, must reach the stated shave in every month
+    let prof=sr._sd.prof; for(const m of ['isolated','pf']) prof=C.applyMod(m,prof,sr._opts||{},unit)[0];
+    const B=C.BATTERY_SIZING, s0=sr._sd.ttm[0].start, cal=C.calFields(prof), mons=new Set(); for(let i=0;i<prof.P.length;i++) if(cal.day[i]>=s0) mons.add(cal.mon[i]);
+    const [,info]=C.M.battery(prof,x.kw,x.kwh,B.rte,B.socMin,B.socMax,unit), short=info.months.filter(m=>mons.has(m.month)&&m.reduction<x.reduction-0.5);
+    ok(!short.length, `step6a: ${x.kw} kW / ${x.kwh} kWh falls short of ${x.reduction} ${unit} in ${short.length} month(s)`); }
+  ok(bs.best===bs.sizes.filter(y=>y.feasible&&y.added.v>0).reduce((a,y)=>y.perKwh.v>a.perKwh.v?y:a), 'step6a: best = highest break-even per kWh');
+  ok(Math.abs(pl.total.saving-20394)<1, 'step6a: the combined saving is unchanged by a battery that is not placed');
+  const pr=pl.coverage.find(x=>/Prairie/.test(x.site)&&x.tool===5); ok(pr && /not billed on demand/.test(pr.text), 'step6a: a rate without demand charge is said plainly');
+  const t0=Date.now(); C.plan(dr,dp,{goal:'budget'}); ok(Date.now()-t0<1500, 'step6a: sizing reused across goal plans');
+}
 console.log(`${checks} checks, ${fails} failed`); process.exit(fails?1:0);
