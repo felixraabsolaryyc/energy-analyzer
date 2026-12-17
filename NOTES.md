@@ -19,7 +19,7 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 | `harness/golden_demo_current.json` | Demo baseline from the current engine | yes |
 | `harness/golden_demo_step2.json` | Demo baseline after step 2: engine values plus the plan | yes |
 | `harness/plan.js` | Prints the plan: `node harness/plan.js demo customer` or `... r1 internal` | yes |
-| `harness/plan_check.js` | Plan checks (615, including every goal, step 5, battery sizing and solar load match): group rules and order, lines add up, labels, customer/internal split, six-tool coverage, a "nothing to fix" case, contract-only and empty sites, sector defaults | yes |
+| `harness/plan_check.js` | Plan checks (629, including every goal, step 5, battery sizing, solar load match and EV charging): group rules and order, lines add up, labels, customer/internal split, six-tool coverage, a "nothing to fix" case, contract-only and empty sites, sector defaults | yes |
 | `harness/smoke.js` | Opens the built page in Chromium, runs the demo, opens the Development tab, reports page errors | yes |
 | `harness/run.js` | One-off run on any HUF (output goes to `private/scratch/`) | yes |
 | `private/` | Real customer files, their baselines, outputs and notes | **no** (git-ignored) |
@@ -40,7 +40,7 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 ```
 python3 build.py                       # writes dist/index.html (or refuses)
 node harness/bills_lock.js             # demo bills must be identical
-node harness/snapshot.js step6b        # 0 changed = no unintended change (engine, plan, goal, step 5, battery and solar sizing values)
+node harness/snapshot.js step6c        # 0 changed = no unintended change (engine, plan, goal, step 5, battery, solar sizing and EV values)
 node harness/plan_check.js             # plan rules, must end "0 failed"
 node harness/compare.js demo v0 current
 node harness/compare.js r1 v0 current  # needs private/
@@ -266,4 +266,29 @@ The solar yield reference (`C.SOLAR_REF`) and the quote cost curve (`C.SOLAR_COS
 - **Not built:**
   - Sizing to the roof (needs roof area or a design).
   - Choosing the size by best payback (it needs the energy price, which most first assessments don't have).
+
+## Step 6c: planned EV charging and monitoring (`C.evImpact`, `C.EV_WINDOWS` in `src/strategy_v2.js`; site editor in `src/ui.js`)
+- **Input:** `site.ev = { count, kw, kwhDay, window: work | overnight, days: weekdays | all }`, entered on the site (Setup & data). Nothing about the chargers is assumed.
+- **Method:**
+  - The chargers' load is added to the 15-minute load left after the plan's measures, and the bills are run three ways: plan alone, unmanaged charging, load-managed charging.
+  - **Unmanaged:** all chargers at full power from the window's start until the day's kWh is in.
+  - **Load-managed:** the same energy fitted under the month's existing highest demand. On a day it can't fit, the limit is raised as little as needed, and the plan counts those days.
+  - **Value of load management:** the unmanaged cost minus the managed cost. Both deliver the same kWh.
+- **Labels:** ASSUMED for the costs and EV peaks (the charging pattern is a model). Today's peak is CALCULATED after the plan's measures.
+- **Where it shows:** a "Planned EV charging" section in both views. The internal view adds the pattern note and a warning when unmanaged charging would take an ENMAX site above 150 kVA in two or more months, which ends D300 eligibility (T&C s.4.5). In that case the bills still use D300, so the unmanaged cost is understated, and the warning says so.
+- **A rate without a demand charge:** the plan says charging time doesn't change the bill and gives the energy cost.
+- **Operations tool (6) coverage:**
+  - EV evaluated, or "no planned chargers entered".
+  - Import/export monitoring recommended where solar or a battery is in the plan or open (no saving claimed).
+  - Maintenance not evaluated.
+- **Not in the stack:** planned chargers change no saving or group. They are future load, not a measure on today's bill.
+- **Tests:**
+  - Unmanaged raises the peak and managed keeps it; value arithmetic; D300 warning internal only.
+  - Yearly EV kWh ≈ kWh a day × charging days.
+  - No-demand rate wording; labels for every goal.
+  - Against `step6b`: only tool 6 coverage wording changed. New baseline `step6c`.
+- **Not built:**
+  - Charger hardware cost and a load-management system price.
+  - Rate re-classification when EV load changes the class (the warning covers the D300 case only).
+  - EV for the "add load without a bigger service" goal: the service size isn't on file.
 

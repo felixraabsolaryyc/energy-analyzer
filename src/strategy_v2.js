@@ -592,12 +592,61 @@ C.batterySizing = function (sr, planOpps, R) {
   return out;
 };
 
+/* ------------------------------------------------------------------ step 6c: planned EV charging, unmanaged vs load-managed */
+/** Planned chargers come from the site (site.ev: count, kW each, kWh a day for all chargers, window, days); nothing is assumed
+ *  about them. The charging pattern is: unmanaged = every charger at full power from the start of the window until the
+ *  day's energy is in; load-managed = the same energy fitted under the month's existing highest demand (after the plan's
+ *  other measures), raising it only on days it can't fit. Both are run through the bills; the difference is what load
+ *  management is worth. Figures are ASSUMED because the charging pattern is a model. */
+C.EV_WINDOWS = { work: { label: "business hours, 08:00–17:00", from: 8, to: 17 }, overnight: { label: "overnight, 18:00–06:00", from: 18, to: 6 } };
+C.evImpact = function (sr, ev, planOpps) {
+  if (!ev || !(ev.count > 0) || !(ev.kw > 0) || !(ev.kwhDay > 0)) return null;
+  const W = C.EV_WINDOWS[ev.window] || C.EV_WINDOWS.work, sd = sr._sd, opts = sr._opts || {}, unit = sr.unit;
+  const base = { inputs: { count: +ev.count, kw: +ev.kw, kwhDay: +ev.kwhDay, window: W.label, days: ev.days === "all" ? "every day" : "weekdays" } };
+  if (!sd || !sd.prof || !sd.engine || !sr.baseFwd) return { ...base, error: "needs 15-minute data and calculated bills" };
+  const rateO = planOpps.find((o) => /_rate_/.test(o.key) && o.combine && o.combine.rate), alt = rateO ? rateO.combine.rate : null;
+  const mods = ORDER.slice(1).map(([id]) => id).filter((id) => id !== "battery" && planOpps.some((o) => sfx(o.key) === id || o.key.endsWith("_" + id))).map((id) => id === "peaks" ? "isolated" : id);
+  let prof = sd.prof; for (const m of mods) prof = C.applyMod(m, prof, opts, unit)[0];
+  const cal = C.calFields(prof), n = prof.P.length, h = prof.interval / 60, full = ev.count * ev.kw, need = +ev.kwhDay;
+  const Qv = (i) => unit !== "kVA" || isNaN(prof.Q[i]) ? 0 : prof.Q[i], Sv = (i, add = 0) => unit === "kVA" ? Math.hypot(prof.P[i] + add, Qv(i)) : prof.P[i] + add;
+  const monMax = new Map(); for (let i = 0; i < n; i++) monMax.set(cal.mon[i], Math.max(monMax.get(cal.mon[i]) || 0, Sv(i)));
+  // charging sessions: the window's intervals, grouped by the day the session starts
+  const sess = new Map(), inW = (hr) => W.from < W.to ? hr >= W.from && hr < W.to : hr >= W.from || hr < W.to;
+  for (let i = 0; i < n; i++) { const hr = cal.hour[i]; if (!inW(hr)) continue; const d = W.from < W.to || hr >= W.from ? cal.day[i] : cal.day[i] - 1;
+    if (ev.days !== "all") { const wd = ((d + 4) % 7 + 7) % 7; if (wd === 0 || wd === 6) continue; } // day 0 = 1970-01-01, a Thursday
+    if (!sess.has(d)) sess.set(d, []); sess.get(d).push(i); }
+  const un = new Float64Array(n), mg = new Float64Array(n); let short = 0, raised = 0;
+  const room = (i, cap) => Math.max(0, Math.min(full, (unit === "kVA" ? Math.sqrt(Math.max(cap * cap - Qv(i) ** 2, 0)) : cap) - prof.P[i]));
+  for (const ix of sess.values()) {
+    let left = need; for (const i of ix) { const x = Math.min(full, left / h); un[i] = x; left -= x * h; if (left <= 1e-9) break; }
+    if (left > 1e-6) short++; // the window is too short for the day's energy even at full power
+    const fits = (cap) => ix.reduce((a, i) => a + room(i, cap) * h, 0) >= Math.min(need, ix.length * full * h) - 1e-6;
+    let cap = Math.max(...ix.map((i) => monMax.get(cal.mon[i])));
+    if (!fits(cap)) { let lo = cap, hi = cap + full; for (let k = 0; k < 30; k++) { const mid = (lo + hi) / 2; if (fits(mid)) hi = mid; else lo = mid; } cap = hi; raised++; }
+    let l2 = Math.min(need, ix.length * full * h); for (const i of ix) { const x = Math.min(room(i, cap), l2 / h); mg[i] = x; l2 -= x * h; if (l2 <= 1e-9) break; }
+  }
+  const run = (add) => C.scenario(sd, (p) => { let x = p; for (const m of mods) x = C.applyMod(m, x, opts, unit)[0];
+    if (add) { x = { ...x, P: Float64Array.from(x.P, (v, i) => v + add[i]) }; } return [x, {}]; }, add ? "Plan with planned EV charging" : "Plan", opts.rateDate, alt, mods.includes("pf"), mods.includes("isolated") ? C.dropPriorEvents(unit) : undefined);
+  const r0 = run(null).steady.annual, ru = run(un).steady.annual, rm = run(mg).steady.annual;
+  const pk = (add) => { const m = new Map(); for (let i = 0; i < n; i++) if (cal.day[i] >= sd.ttm[0].start) m.set(cal.mon[i], Math.max(m.get(cal.mon[i]) || 0, Sv(i, add ? add[i] : 0))); return Math.max(...m.values()); };
+  let kwhYr = 0; for (let i = 0; i < n; i++) if (cal.day[i] >= sd.ttm[0].start) kwhYr += un[i] * h;
+  const months150 = (add) => { const m = new Map(); for (let i = 0; i < n; i++) if (cal.day[i] >= sd.ttm[0].start) m.set(cal.mon[i], Math.max(m.get(cal.mon[i]) || 0, Sv(i, add ? add[i] : 0))); return [...m.values()].filter((v) => v > 150).length; };
+  const d300 = sd.site.wsp === "ENMAX Power" && unit === "kVA" && (alt === "D300" || sd.site.rate === "D300");
+  const lost = d300 ? { unmanaged: months150(un), managed: months150(mg), now: months150(null) } : null;
+  return { ...base, unit: unit || "kW", d300: lost, after: mods.map((m) => ({ isolated: "scheduling the spikes", pf: "power factor correction", solar: "solar" })[m]).concat(alt ? [`the move to ${alt}`] : []),
+    kwhYear: { v: kwhYr, label: LBL.A }, peakNow: { v: pk(null), label: mods.length ? LBL.C : LBL.M },
+    unmanaged: { cost: { v: r0 - ru, label: LBL.A }, peak: { v: pk(un), label: LBL.A } }, managed: { cost: { v: r0 - rm, label: LBL.A }, peak: { v: pk(mg), label: LBL.A }, daysRaised: raised },
+    worth: { v: (r0 - ru) - (r0 - rm), label: LBL.A }, short, demandBilled: !!unit,
+    watch: lost && lost.unmanaged >= 2 && lost.now < 2 ? `Unmanaged charging would take the peak above 150 kVA in ${lost.unmanaged} months: two such peaks in 365 days end D300 eligibility (ENMAX T&C s.4.5), so the unmanaged cost shown understates it.` + (lost.managed < 2 ? " Load-managed charging keeps the site under 150 kVA." : "") : null,
+    note: `Charging pattern ASSUMED: unmanaged = all ${ev.count} chargers at ${ev.kw} kW from the start of the window until ${need} kWh is in; load-managed = the same energy kept under the month's highest demand${raised ? `, raised on ${raised} day(s) when it can't fit` : ""}.${short ? ` On ${short} day(s) the window is too short for ${need} kWh even at full power.` : ""}` };
+};
+
 C.plan = function (res, project, cfg = {}) {
   const R = { ...C.PLAN_RULES, ...(cfg.rules || {}) }, prof = C.profileOf(project);
   // Step 5: only sites with usage data are analysed. A site with a contract only, or nothing, is listed with its input
   // mode and never credited with a check (before, an empty site was reported as "rate class checked").
   const allSites = res.sites || [], sites = allSites.filter((s) => s.dataType && (s.opps || s.baseFwd)), noUse = allSites.filter((s) => !sites.includes(s));
-  const items = [], open = [], alternatives = [], coverage = [], combined = [];
+  const items = [], open = [], alternatives = [], coverage = [], combined = [], evs = [];
   const now = cfg.today ? Date.parse(cfg.today) : Date.now();
   // retail contract terms (tool 1): a fixed price that ends within 12 months is a no-cost action, not priced
   const renewal = (site, base) => { const ci = site.contractInfo || {}; if (!ci.term_end) return; const d = Date.parse(ci.term_end);
@@ -731,7 +780,14 @@ C.plan = function (res, project, cfg = {}) {
     if (!got(2).length && !open.some((x) => x.siteId === site.id && x.tool === 2)) say(2, sr.S && sr.S.isolated ? "Demand: no avoidable short spikes found; monthly peaks are part of normal operation." : "Demand: needs interval data to look for avoidable peaks.", sr.S && sr.S.isolated ? "checked" : "open");
     if (!got(3).length) { const pn = has(/_pf_none$/); say(3, pn ? pn.title + "." : sr.pf && sr.pf.energyPf ? `Power factor ${sr.pf.energyPf.toFixed(2)}: correction would save nothing worth doing.` : "Power factor: not measurable from this data.", pn || (sr.pf && sr.pf.energyPf) ? "checked" : "open"); }
     say(4, "Carport, ground-mount and geothermal are not screened yet; CHP needs gas bills.", "open");
-    say(6, "Import/export monitoring, maintenance and EV charging on load management are not evaluated yet.", "open");
+    // step 6c: planned EV charging (from the site's own entry) and monitoring
+    const evr = site.ev ? C.evImpact(sr, site.ev, view.opps) : null;
+    if (evr) { evs.push({ ...base, ...evr });
+      say(6, evr.error ? `Planned EV charging entered, not evaluated: ${evr.error}.` : `Planned EV charging: load management is worth about ${moneyR(evr.worth.v)} a year (see planned load).`, evr.error ? "open" : "checked"); }
+    else say(6, "EV charging: no planned chargers entered (count, kW each, kWh a day, charging window).", "open");
+    if (mine().some((x) => ["free", "pays"].includes(x.group) && [4, 5].includes(x.tool)) || open.some((x) => x.siteId === site.id && [4, 5].includes(x.tool)))
+      say(6, "Import/export monitoring: recommended with solar or a battery, to confirm what they deliver; no saving is claimed for it.", "checked");
+    say(6, "Maintenance programs are not evaluated yet.", "open");
   }
   for (const sr of noUse) { const site = sr.site || {}, base = { site: site.name, siteId: site.id }, m = C.inputMode(sr);
     renewal(site, base);
@@ -779,7 +835,7 @@ C.plan = function (res, project, cfg = {}) {
   missing.forEach((x) => docs.unshift(`The usage history (HUF) for ${x.site}`));
   const energyIn = sites.every((sr) => ok(sr.site.retailRate));
   return applyGoal({ scope: energyIn ? "full" : "delivery", rules: R, verdict, groups: { free, pays, nopay }, combined, total: { base: totalBase, saving: totalSaving, firstYear: fy, after: totalBase - totalSaving, knownCost, label: combined.some((c) => c.label === LBL.A) ? LBL.A : LBL.C },
-    confidence: { level: ["Low", "Medium", "High"][level], docs, coreMissing: notDone }, next: nextDocs, open, alternatives, coverage, sites: siteInfo, contracts, sector: psector, labels: LBL, routes: C.PLAN_ROUTES, tools: C.PLAN_TOOLS }, cfg.goal || prof.goal || "pay");
+    confidence: { level: ["Low", "Medium", "High"][level], docs, coreMissing: notDone }, next: nextDocs, open, alternatives, coverage, sites: siteInfo, contracts, ev: evs, sector: psector, labels: LBL, routes: C.PLAN_ROUTES, tools: C.PLAN_TOOLS }, cfg.goal || prof.goal || "pay");
 };
 
 C.planMonth = (ym) => monthName(ym);
@@ -843,6 +899,15 @@ C.planText = function (plan, view = "customer") {
     ...(I ? [`      Confidence ${x.confidence.level}${x.confidence.drops.length ? ": " + x.confidence.drops.map((d) => `${d.why} (needs: ${d.doc})`).join("; ") : ""}`, ...(x.info && x.info.length ? [`      Before quoting: ${x.info.join("; ")}`] : []), ...(x.partner ? [`      Approvals: ${x.partner}`] : []), ...(x.risk ? [`      Risk: ${x.risk}`] : [])] : [])]);
   sec(3, "Equipment that doesn't pay", plan.groups.nopay, (x, i) => [`   ${i + 1}. ${T(x)} (${x.site}): ${x.reason}`, ...(G === "esg" ? [gf(x)].filter(Boolean) : []),
     ...(I && x.routes && x.routes[0] && x.routes[0].incentives ? x.routes[0].incentives.map((r) => `      ${r.name}: ${r.v ? moneyR(r.v) + tag(r.label) : "—"} (applies: ${r.applies}; ${r.note})${r.exitCost ? `; exit cost ${r.exitCost.v !== null ? moneyR(r.exitCost.v) + tag(r.exitCost.label) : "not on file"}` : ""}`) : [])]);
+  const evl = (plan.ev || []).filter((e) => !e.error);
+  if (evl.length) { L.push("Planned EV charging:");
+    for (const e of evl) { const u = e.unit, i0 = e.inputs, kv = (x) => `${Math.round(x.v)} ${u}${tag(x.label)}`;
+      L.push(`  ${e.site}: ${i0.count} chargers × ${i0.kw} kW, ${i0.kwhDay} kWh a day, ${i0.window}, ${i0.days}.`);
+      if (!e.demandBilled) L.push(`    The rate has no demand charge, so when the chargers run doesn't change the bill; the energy adds ${moneyR(e.unmanaged.cost.v)}${tag(e.unmanaged.cost.label)} a year.`);
+      else L.push(`    Without load management: ${moneyR(e.unmanaged.cost.v)}${tag(e.unmanaged.cost.label)} a year more, and the highest demand goes from ${kv(e.peakNow)} to ${kv(e.unmanaged.peak)}.`,
+        `    With load management: ${moneyR(e.managed.cost.v)}${tag(e.managed.cost.label)} a year more, highest demand ${kv(e.managed.peak)}. Load management is worth about ${moneyR(e.worth.v)}${tag(e.worth.label)} a year.`);
+      if (I) L.push(...(e.watch ? [`    Watch: ${e.watch}`] : []), `    ${e.note} Load left after ${e.after.length ? e.after.join(", ") : "today's bills"}.`); }
+    L.push(""); }
   const what = plan.scope === "full" ? "Your electricity bill" : "Your delivery charges (the wire owner's part of the bill; retail energy is not included here)";
   const part = (plan.sites || []).some((x) => !x.mode.usage) ? ` for the sites with usage data` : "";
   if (["contract", "nodata"].includes(plan.verdict.kind)) { /* no bill to show: nothing was calculated */ }

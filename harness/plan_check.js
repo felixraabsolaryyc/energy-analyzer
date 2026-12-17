@@ -135,4 +135,18 @@ if(fs.existsSync(cj)) for(const [id,cs] of Object.entries(JSON.parse(fs.readFile
   ok(!/Solar starter size for/.test(cust) && /Solar starter size for Foods/.test(int), 'step6b: the load match shows in the internal view only');
   const gar=dr.sites.find(x=>/County garage/.test(x.site.name)), go=(gar.opps||[]).find(x=>/_solar$/.test(x.key)); ok(go && /30% of the site's yearly use/.test(go.why+' '+(go.assumptions||[]).join(' ')+' '+(go.discovery||'')), 'step6b: monthly-data site keeps the 30% placeholder and says why');
 }
+// ---- step 6c: planned EV charging, unmanaged vs load-managed (inputs from the site; pattern ASSUMED)
+{ const ep=L.demoProject(ctx); ep.sites[0].ev={count:4,kw:11,kwhDay:120,window:'work',days:'weekdays'}; ep.sites[2].ev={count:2,kw:7.2,kwhDay:20,window:'overnight',days:'all'};
+  const er=L.run(ctx,ep), pl=C.plan(er,ep), cust=C.planText(pl,'customer'), int=C.planText(pl,'internal'), base=C.plan(L.run(ctx,L.demoProject(ctx)),L.demoProject(ctx));
+  ok(Math.abs(pl.total.saving-base.total.saving)<0.01 && pl.groups.free.length===base.groups.free.length, 'step6c: planned chargers change no saving or group');
+  const f=pl.ev.find(x=>/Foods/.test(x.site)), pr=pl.ev.find(x=>/Prairie/.test(x.site));
+  ok(f && f.unmanaged.peak.v>f.peakNow.v+30 && f.managed.peak.v<=f.peakNow.v+0.01 && f.managed.daysRaised===0, 'step6c: unmanaged raises the peak; load-managed keeps it');
+  ok(f.worth.v>0 && Math.abs(f.worth.v-(f.unmanaged.cost.v-f.managed.cost.v))<0.01, 'step6c: load management value = unmanaged − managed');
+  ok(f.watch && /D300 eligibility/.test(f.watch) && !/D300 eligibility/.test(cust) && /D300 eligibility/.test(int), 'step6c: the D300 150 kVA risk is flagged, internal only');
+  ok(Math.abs(f.kwhYear.v-120*261)<120*15, 'step6c: yearly EV energy ≈ 120 kWh × weekdays');
+  ok(pr && !pr.demandBilled && /no demand charge/.test(cust), 'step6c: a rate without demand charge says timing does not matter');
+  ok(/Load management is worth about \$[\d,]+ \[ASSUMED\]/.test(cust) && /from \d+ kVA \[CALCULATED\] to \d+ kVA \[ASSUMED\]/.test(cust), 'step6c: EV figures labelled in the customer view');
+  ok(pl.coverage.some(x=>x.tool===6&&/Foods/.test(x.site)&&x.status==='checked'&&/EV/.test(x.text)) && base.coverage.some(x=>x.tool===6&&/no planned chargers/.test(x.text)), 'step6c: tool 6 coverage says EV evaluated or not entered');
+  for(const g of Object.keys(C.GOALS)){ const t=C.planText(C.plan(er,ep,{goal:g}),'customer'); const m=(t.match(/\$[\d,]+(\.\d+)?(?![\d,.])/g)||[]).length, tg=(t.match(/\$[\d,]+(\.\d+)?(\/kVAR|\/kWh)? \[(MEASURED|CALCULATED|ASSUMED)\]/g)||[]).length; ok(m===tg, `step6c/${g}: unlabelled dollar figure with EV`); }
+}
 console.log(`${checks} checks, ${fails} failed`); process.exit(fails?1:0);
