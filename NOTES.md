@@ -329,3 +329,28 @@ The solar yield reference (`C.SOLAR_REF`) and the quote cost curve (`C.SOLAR_COS
 - **Open for Felix:**
   - Retire the earlier proposal (off-brand colours, older numbers) once the plan report is reviewed?
   - A logo file, if we want one on the cover. No logo is built in.
+
+## Step 4 (partial): partner co-ownership and our own PPA model (`C.PARTNER_OFFER`, `C.partnerRoute`, `C.PPA_TERMS`, `C.ppaModel` in `src/strategy_v2.js`)
+- Felix (Dec 17): "take these numbers for now as they are" and "build your own PPA from that". The partner sometimes does 50/50 co-ownership and sometimes buys the whole system.
+- **The offer as quoted:** `C.PARTNER_OFFER.ref` holds the partner's Nov 17 figures unchanged. Other array costs scale linearly; IRR stays as quoted. Internal only, labelled ASSUMED. Two checks are printed with it:
+  - its tax credit line is 17% of cost, against the 30% Clean Technology ITC;
+  - years 16–25 assume Solar Club rates still hold.
+- **Our model, `C.ppaModel({capex, value1, prodKwh, om, terms})`:** 25 years, escalation, credit, CCA and tax rate from 02 Method and defaults. It returns:
+  - purchase IRR;
+  - 50/50 co-ownership: cash, credit, earnings in years 1–15 and 16–25, and customer and partner IRR;
+  - partner buys all: the customer's share of the solar value that gives the partner its target return (25%, from the offer), the partner's year-1 take and the equivalent ¢ per solar kWh. If even 100% doesn't reach the target, it says so.
+- It runs on the plan's own solar value, and again with the Solar Club uplift (seasonal HI/LO minus the admin fee) when the site passes the published Solar Club rules.
+- **Loan:** off until `PPA_TERMS.loanRate` and `loanYears` are set. The offer's 65% LTV has no rate or term.
+- **Back-solve:** the offer's table can't be reproduced with a normal amortizing loan.
+  - Its years 16–25 imply a year-1 value of about $13,650 at 2.5% escalation.
+  - At that value, years 1–15 bring in about $244,800 before debt.
+  - After a $113,750 loan, that can't leave $109,300 per side. Their "earnings" are probably before debt service. Their Excel is needed.
+- Without a loan, 50/50 on $175k at that value gives about 19% (customer) and 16% (partner), not 28% and 25%. Their returns come from leverage.
+- **Keeping figures current:** `C.RATE_WATCH` lists outside figures, where to check them and the last check. `C.staleRates()` feeds "Figures due for a re-check" in the internal view.
+  - Solar Club was re-confirmed on solarclub.ca on 2026-12-17: HI 40.00¢, LO 5.45¢, variable market + 0.67¢, 3% cash back on the HI rate only, small microgen under 150 kW on a bidirectional cumulative meter. The values are unchanged, so `SOLAR_CLUB.version` was not bumped (the Payback Builder needs no update).
+  - The FAQ also mentions an extra 2% EV cash back. Not modelled.
+  - solarclub.ca is now on the environment's allowed hosts.
+- **Open:**
+  - the partner's Excel or loan rate and term;
+  - Solar YYC's own PPA terms (customer share, term, buyout), which would replace the 25% target;
+  - whether partner figures should ever appear in the customer view.

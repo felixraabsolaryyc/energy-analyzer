@@ -1527,9 +1527,9 @@ C.AESO_POOL = { year: 2025, avg: 43.68, onPeak: 52.15, offPeak: 26.74, source: "
  * price). calgary.ca/LAF, read 2026-11-24. An invoice's own LAF figures, when entered on the site, replace it. */
 C.CALGARY_LAF = { rate: 0.015507, src: "calgary.ca/LAF (read 2026-11-24)", note: "Flat $0.015507/kWh on kWh delivered, in effect since Jan 1, 2025; capped by the AUC at 20% of distribution tariff charges." };
 C.SOLAR_CLUB = { version: "2026-11-09", hi: 0.40, lo: 0.0545, cashBack: 0.03, loTerm: "see marketer offer", expires: "not stated on current pages", variable: "market price + 0.67¢/kWh + prudential",
-  adminMonth: 8.85, retrieved: "2026-11-09", maxKwAc: 150, hiMonths: [2, 3, 4, 5, 6, 7, 8, 9],
+  adminMonth: 8.85, retrieved: "2026-11-09", checked: "2026-12-17", maxKwAc: 150, hiMonths: [2, 3, 4, 5, 6, 7, 8, 9],
   rows: [
-    { id: "solarclub_hi", name: "Solar Club HI rate (imports and exports)", rate: "0.4000", unit: "$/kWh", src: "solarclub.ca home page (post dated 2026-10-30: HI 40.00¢); solarclub.ca/energy-marketer/spotpower/ (HI 40.00¢), both retrieved 2026-11-09" },
+    { id: "solarclub_hi", name: "Solar Club HI rate (imports and exports)", rate: "0.4000", unit: "$/kWh", src: "solarclub.ca home page (post dated 2026-10-30: HI 40.00¢); solarclub.ca/energy-marketer/spotpower/ (HI 40.00¢), both retrieved 2026-11-09; re-confirmed on both pages 2026-12-17" },
     { id: "solarclub_lo", name: "Solar Club LO rate (imports and exports)", rate: "0.0545", unit: "$/kWh", src: "solarclub.ca home page (2026-10-30: LO 5.45¢); solarclub.ca/energy-marketer/spotpower/ (LO 5.45¢, pre-solar 5.45¢), both retrieved 2026-11-09" },
     { id: "solarclub_cashback", name: "Cash back on electricity imports, paid annually (HI rate months only per FAQ)", rate: "3%", unit: "of import cost", src: "solarclub.ca home page (2026-10-30); solarclub.ca/faq (updated 2026-10-02)" },
     { id: "solarclub_admin", name: "Retailer admin fee (Park Power example, 2026-10-19; varies by marketer; page unreachable 2026-11-09)", rate: "8.85", unit: "$/site/month", src: "secure.parkpower.ca rates page dated 2026-10-19" },
