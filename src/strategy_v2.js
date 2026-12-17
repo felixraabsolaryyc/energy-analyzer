@@ -955,6 +955,82 @@ C.planText = function (plan, view = "customer") {
   }
   return L.join("\n");
 };
+// ---- step 7: branded plan reports (customer and internal), built from the same plan object as planText.
+// Customer: confident numbers with their basis, no open questions or risks. Internal: adds confidence, risks,
+// the overlap check, open items, sizing tables, sector defaults, six-tool coverage and rules.
+// Brand colours only (Solar YYC): #fcbc1d #000000 #ffffff #96a3cd #3f3862 #e0e2f0. System fonts: the file works offline.
+C.REPORT_BRAND = { yellow: "#fcbc1d", black: "#000000", white: "#ffffff", lav: "#96a3cd", purple: "#3f3862", pale: "#e0e2f0" };
+const escH = (x) => String(x === null || x === undefined ? "" : x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+C.planReport = function (plan, view = "customer", o = {}) {
+  const I = view === "internal", B = C.REPORT_BRAND, brand = o.brand || {}, G = plan.goal ? plan.goal.key : "pay";
+  const tag = (l) => l ? ` <span class="lb">${escH(l)}</span>` : "", amt = (x) => x && ok(x.v) ? moneyR(x.v) + tag(x.label) : "—";
+  const LB = (t) => String(t).replace(/\[(MEASURED|CALCULATED|ASSUMED)\]/g, '<span class="lb">$1</span>'), eT = (t) => LB(escH(t));
+  const T = (x) => I ? x.title : x.ctitle || x.title, route = (x) => (x.routes || []).map((r) => C.PLAN_ROUTES[r.id].split(":")[0]).join(" / ");
+  const noBill = ["contract", "nodata"].includes(plan.verdict.kind), sites = plan.sites || [], part = sites.some((x) => !x.mode.usage);
+  const billWhat = plan.scope === "full" ? "Electricity bill" : "Delivery charges";
+  const date = o.date || new Date().toLocaleDateString("en-CA", { year: "numeric", month: "long", day: "numeric" });
+  const H = [];
+  H.push(`<header class="cover"><div class="brand">${escH(brand.name || "Solar YYC")}</div><h1>Electricity cost plan</h1><p class="who">${escH(o.project || "")}${o.location ? " · " + escH(o.location) : ""}</p>
+    <p class="meta">${escH(date)}${brand.preparedBy ? " · Prepared by " + escH(brand.preparedBy) : ""}${brand.contact ? " · " + escH(brand.contact) : ""}</p>${I ? `<p class="int">INTERNAL — Solar YYC and partners only. Not for the customer.</p>` : ""}</header>`);
+  // 1. summary
+  H.push(`<section><h2>1. Summary</h2>${G !== "pay" ? `<p class="goal">Your goal: <b>${escH(plan.goal.label)}</b></p>` : ""}<p class="lede">${eT(G !== "pay" ? plan.goal.text : plan.verdict.text)}</p>`);
+  if (!noBill && ok(plan.total.base)) H.push(`<div class="kp"><div><span class="k">${billWhat} today${part ? "*" : ""}</span><b>${moneyR(plan.total.base)}</b>${tag(LBL.C)} a year</div>
+    <div><span class="k">With the plan</span><b>${moneyR(plan.total.after)}</b>${tag(plan.total.label)} a year</div><div class="hi"><span class="k">Saving</span><b>${moneyR(plan.total.saving)}</b>${tag(plan.total.label)} a year${ok(plan.total.firstYear) ? `<br>${moneyR(plan.total.firstYear)}${tag(plan.total.label)} in the first year` : ""}</div></div>
+    ${part ? `<p class="fine">* For the sites with usage data.</p>` : ""}${plan.scope === "full" ? "" : `<p class="fine">Delivery charges are the wire owner's part of the bill; retail energy is not included in these figures.</p>`}`);
+  H.push(`</section>`);
+  // 2. sites
+  if (sites.length) { const cb = (id) => (plan.combined || []).find((c) => c.siteId === id);
+    H.push(`<section><h2>2. Your sites</h2><table><thead><tr><th>Site</th><th>Based on</th>${noBill ? "" : `<th class="n">${billWhat} today</th><th class="n">With the plan</th><th class="n">Highest demand today → with the plan</th>`}</tr></thead><tbody>`
+      + sites.map((x) => { const c = cb(x.siteId), u = c && c.unit;
+        return `<tr><td>${escH(x.site)}</td><td>${escH(x.mode.label)}</td>${noBill ? "" : c ? `<td class="n">${moneyR(c.base)}${tag(c.baseLabel)}</td><td class="n">${moneyR(c.after)}${tag(c.label)}</td><td class="n">${ok(c.peakBase) && u ? `${Math.round(c.peakBase)} → ${Math.round(c.peakAfter)} ${escH(u)}${tag(c.steps && c.steps.length ? LBL.C : LBL.M)}` : "—"}</td>` : `<td class="n" colspan="3">not included yet: no usage data</td>`}</tr>`; }).join("")
+      + `</tbody></table>${noBill ? "" : `<p class="fine">Measures are added one after another on each site's own bills, so no saving is counted twice.</p>`}</section>`); }
+  if (plan.contracts && plan.contracts.length) H.push(`<section><h3>What the retail contract shows</h3><ul>${plan.contracts.map((c) => `<li><b>${escH(c.site)}:</b> ${[c.termEnd ? `fixed price ends ${escH(c.termEnd)}` : "end date not on file", c.exitFee ? `early termination fee ${moneyR(c.exitFee.v)}${tag(c.exitFee.label)}` : c.exitTerms ? `early termination: ${escH(c.exitTerms)}` : null, c.price ? `energy price $${c.price.v.toFixed(4)}/kWh${tag(c.price.label)}` : null].filter(Boolean).join("; ")}.</li>`).join("")}</ul></section>`);
+  // 3–5. the three groups
+  const conf = (x) => I ? `<p class="intl">Confidence ${escH(x.confidence.level)}${x.confidence.drops.length ? ": " + escH(x.confidence.drops.map((d) => `${d.why} (needs: ${d.doc})`).join("; ")) : ""}</p>`
+    + [x.watch && x.watch.length ? `Watch: ${x.watch.join(" | ")}` : null, x.risk ? `Risk: ${x.risk}` : null, x.info && x.info.length ? `Before quoting: ${x.info.join("; ")}` : null, x.partner ? `Partner / approvals: ${x.partner}` : null].filter(Boolean).map((t) => `<p class="intl">${eT(t)}</p>`).join("") : "";
+  const gf = (x) => { const t = C.goalFigure(x, G); return t ? `<p>For your goal: ${eT(t)}.</p>` : ""; };
+  const card = (x, kind) => `<div class="card ${kind}"><div class="hd"><h3>${escH(T(x))}<small>${escH(x.site)}</small></h3><div class="big">${x.notPriced ? "<small>priced once offers are in</small>" : amt(x.added || x.values.annual) + "<small>a year</small>"}</div></div>
+    <p><b>What:</b> ${eT(x.what)}.</p>${kind === "pays" ? `<p><b>Cost and payback:</b> ${x.quoteNeeded ? eT(x.reason) : `${amt(x.cost)} installed, ${yrs(x.payback.v)} payback${x.payback.basis === "after_tax" ? " after the tax credit and CCA" : ""}${tag(x.payback.label)}`}</p>` : ""}
+    <p><b>How it's paid:</b> ${escH(route(x))}.</p>${gf(x)}${x.fullFrom ? `<p>Full saving from the ${escH(monthName(x.fullFrom.month))} bill${tag(x.fullFrom.label)}.</p>` : ""}
+    ${I && x.added && Math.abs(x.added.v - x.values.annual.v) > 1 ? `<p class="intl">On its own ${moneyR(x.values.annual.v)} a year; ${moneyR(x.added.v)} added in this plan after the measures above it.</p>` : ""}${conf(x)}</div>`;
+  const grp = (n, title, lead, xs, kind) => H.push(`<section><h2>${n}. ${title}</h2><p class="fine">${lead}</p>${xs.length ? xs.map((x) => card(x, kind)).join("") : `<p>None found.</p>`}</section>`);
+  grp(3, "Changes that cost nothing", "Paperwork and operating changes: no equipment and no capital.", plan.groups.free, "free");
+  grp(4, "Equipment that pays for itself", `Payback within ${plan.rules.paysYears} years and within the equipment's life.`, plan.groups.pays, "pays");
+  H.push(`<section><h2>5. Equipment that doesn't pay</h2><p class="fine">Looked at and set aside, so you know why.</p>${plan.groups.nopay.length ? `<ul>${plan.groups.nopay.map((x) => `<li><b>${escH(T(x))}</b> (${escH(x.site)}): ${eT(x.reason)}</li>`).join("")}</ul>` : "<p>None.</p>"}</section>`);
+  const evl = (plan.ev || []).filter((e) => !e.error);
+  if (evl.length) H.push(`<section><h3>Planned EV charging</h3>${evl.map((e) => { const u = e.unit, i0 = e.inputs, kv = (x) => `${Math.round(x.v)} ${escH(u)}${tag(x.label)}`;
+    return `<p><b>${escH(e.site)}:</b> ${i0.count} chargers × ${i0.kw} kW, ${i0.kwhDay} kWh a day, ${escH(i0.window)}, ${escH(i0.days)}. ` + (!e.demandBilled ? `The rate has no demand charge, so when the chargers run doesn't change the bill; the energy adds ${amt(e.unmanaged.cost)} a year.`
+      : `Without load management: ${amt(e.unmanaged.cost)} a year more, highest demand from ${kv(e.peakNow)} to ${kv(e.unmanaged.peak)}. With load management: ${amt(e.managed.cost)} a year more, highest demand ${kv(e.managed.peak)}. Load management is worth about ${amt(e.worth)} a year.`)
+      + (I && e.watch ? `</p><p class="intl">Watch: ${eT(e.watch)}` : "") + `</p>`; }).join("")}</section>`);
+  // 6. roadmap: the order the plan already puts the measures in; no durations invented
+  const multi = new Set([...plan.groups.free, ...plan.groups.pays].map((x) => x.site)).size > 1, rt = (x) => T(x) + (multi ? ` (${x.site})` : "");
+  const steps = [plan.groups.free.length && ["Start now", "No-cost changes", plan.groups.free.map(rt)],
+    plan.groups.pays.length && ["After a site visit and firm quotes", "Equipment that pays for itself", plan.groups.pays.map(rt)],
+    !noBill && ["Every month after", "Check the results on your bills", ["We compare each bill with the figures in this plan."]]].filter(Boolean);
+  if (steps.length) H.push(`<section><h2>6. How we'd do it</h2><ol class="road">${steps.map(([w, t, xs]) => `<li><span class="when">${escH(w)}</span><b>${escH(t)}</b><ul>${xs.map((y) => `<li>${escH(y)}</li>`).join("")}</ul></li>`).join("")}</ol></section>`);
+  const nx = [...(plan.next || []), ...((plan.goal && plan.goal.needs) || [])];
+  H.push(`<section><h2>7. Next steps</h2>${nx.length ? `<p>To firm up and extend this plan, please send:</p><ul>${nx.map((y) => `<li>${escH(y)}</li>`).join("")}</ul>` : "<p>Nothing more is needed to start.</p>"}</section>`);
+  // internal appendix: the internal-only part of planText, verbatim, so both views stay in step
+  if (I) { const t = C.planText(plan, "internal"), i = t.indexOf("\nPlan confidence:");
+    H.push(`<section class="appx"><h2>Internal appendix</h2><p class="fine">Plan confidence, the overlap check, items not placed yet, sizing tables, alternatives, sector defaults, six-tool coverage and the plan rules.</p><pre>${escH(i >= 0 ? t.slice(i + 1) : "")}</pre></section>`); }
+  H.push(`<footer><p><b>How to read the figures.</b> <span class="lb">MEASURED</span> read from your meter data or documents. <span class="lb">CALCULATED</span> worked out from measured data and the published tariff. <span class="lb">ASSUMED</span> rests on a stated assumption, such as a typical equipment price.</p>
+    <p>Yearly figures are for a full year at today's published rates. ${escH(brand.contact || brand.name || "Solar YYC")}</p></footer>`);
+  const css = `@page{size:letter;margin:16mm 14mm}*{box-sizing:border-box}body{font:10.5pt/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:${B.black};background:${B.white};max-width:820px;margin:0 auto;padding:0 20px 30px}
+h1{font-size:26pt;line-height:1.1;margin:6px 0 4px}h2{font-size:15pt;color:${B.purple};border-bottom:2px solid ${B.yellow};padding-bottom:3px;margin:26px 0 10px;break-after:avoid}h3{font-size:11.5pt;margin:14px 0 6px;break-after:avoid}
+.cover{background:${B.purple};color:${B.white};border-top:8px solid ${B.yellow};padding:26px 26px 20px;margin:0 -20px 10px}.cover .brand{font-weight:800;letter-spacing:.04em;color:${B.yellow};text-transform:uppercase;font-size:10pt}.cover .who{font-size:13pt;margin:2px 0}.cover .meta{color:${B.pale};margin:6px 0 0;font-size:9.5pt}.cover .int{background:${B.yellow};color:${B.black};display:inline-block;padding:3px 10px;font-weight:700;margin:10px 0 0}
+.lede{font-size:12pt;max-width:66ch}.lb{display:inline-block;font-size:7pt;font-weight:700;letter-spacing:.03em;background:${B.pale};color:${B.purple};padding:0 5px;border-radius:3px;vertical-align:1px}
+.kp{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:12px 0}.kp div{border:1px solid ${B.lav};border-radius:6px;padding:10px 12px}.kp span.k{display:block;font-size:9pt;color:${B.purple}}.kp b{display:block;font-size:19pt}.kp .hi{background:${B.yellow};border-color:${B.yellow}}.kp .hi .lb{background:${B.white}}
+table{border-collapse:collapse;width:100%;font-size:9.5pt;margin:6px 0}th,td{text-align:left;padding:5px 6px;border-bottom:1px solid ${B.pale};vertical-align:top}th{background:${B.pale};color:${B.purple}}.n{text-align:right;font-variant-numeric:tabular-nums}
+.card{border:1px solid ${B.lav};border-left:6px solid ${B.purple};border-radius:6px;padding:10px 14px;margin:10px 0;break-inside:avoid}.card.free{border-left-color:${B.yellow}}.card .hd{display:flex;justify-content:space-between;gap:12px;align-items:flex-start}.card h3{margin:0}.card h3 small{display:block;font-weight:400;color:${B.purple};font-size:9pt}
+.card .big{font-size:16pt;font-weight:800;text-align:right;white-space:nowrap}.card .big small{display:block;font-size:8.5pt;font-weight:400}.card p{margin:4px 0}.intl{background:${B.pale};padding:3px 8px;border-radius:3px;font-size:9pt}
+.road{list-style:none;padding:0;counter-reset:r}.road>li{border-left:3px solid ${B.yellow};padding:2px 0 8px 14px;margin:0 0 6px}.road .when{display:block;font-size:9pt;color:${B.purple};font-weight:700;text-transform:uppercase;letter-spacing:.03em}
+.fine{font-size:9pt;color:${B.purple}}.goal{margin:0}pre{white-space:pre-wrap;font:8.5pt/1.45 ui-monospace,Menlo,Consolas,monospace;background:${B.pale};padding:10px;border-radius:4px}.appx{break-before:page}
+footer{margin-top:28px;border-top:2px solid ${B.purple};padding-top:8px;font-size:8.5pt}.printbar{position:sticky;top:0;background:${B.black};color:${B.white};padding:8px 12px;margin:0 -20px;display:flex;justify-content:space-between;align-items:center}.printbar button{background:${B.yellow};border:0;padding:6px 14px;font-weight:700;cursor:pointer}
+@media print{.printbar{display:none}body{padding:0}.cover{margin:0 0 10px}}`;
+  const title = `${I ? "INTERNAL — " : ""}Electricity cost plan${o.project ? " — " + o.project : ""}`;
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>${escH(title)}</title><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css}</style></head><body>`
+    + (o.printbar === false ? "" : `<div class="printbar"><span>${I ? "Internal report" : "Customer report"}</span><button onclick="window.print()">Save as PDF</button></div>`) + H.join("\n") + `</body></html>`;
+};
 if (typeof module !== "undefined") module.exports = C;
 })(this);
 

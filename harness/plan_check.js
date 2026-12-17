@@ -161,4 +161,26 @@ if(fs.existsSync(cj)) for(const [id,cs] of Object.entries(JSON.parse(fs.readFile
   ok(pl2.coverage.some(x=>x.tool===4&&/roof age 18 years/.test(x.text)), 'step6d: an entered roof age is shown');
   ok(Math.abs(pl.total.saving-pl2.total.saving)<0.01, 'step6d: roof age changes no saving');
 }
+// ---- step 7: branded plan reports, customer and internal, from the same plan object
+const moneyR=(x)=>`$${Math.round(x).toLocaleString("en-CA")}`;
+{ const BR=new Set(['#fcbc1d','#000000','#ffffff','#96a3cd','#3f3862','#e0e2f0']);
+  const txt=(h)=>h.replace(/<style>[\s\S]*?<\/style>/,'').replace(/<script>[\s\S]*?<\/script>/g,'').replace(/<[^>]+>/g,' ').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&amp;/g,'&').replace(/\s+/g,' ');
+  const cases=[['demo',L.demoProject(ctx)]]; { const ep=L.demoProject(ctx); ep.sites[0].ev={count:4,kw:11,kwhDay:120,window:'work',days:'weekdays'}; cases.push(['demo+EV',ep]); }
+  if(fs.existsSync(cj)) for(const [id,cs] of Object.entries(JSON.parse(fs.readFileSync(cj,'utf8')))) cases.push([id,L.hufProject(ctx,path.join(PRIV,'cases',cs.file),cs.wsp,cs.rate)]);
+  for(const [nm,p] of cases){ const r=L.run(ctx,p);
+    for(const g of Object.keys(C.GOALS)){ const pl=C.plan(r,p,{goal:g}), hc=C.planReport(pl,'customer',{project:p.name}), hi=C.planReport(pl,'internal',{project:p.name}), tc=txt(hc), ti=txt(hi);
+      const cols=[...new Set((hc+hi).match(/#[0-9a-fA-F]{6}\b/g)||[])].map(x=>x.toLowerCase()); ok(cols.every(c=>BR.has(c)) && !/#[0-9a-fA-F]{3}\b|rgb\(/.test(hc+hi), `step7/${nm}/${g}: brand colours only (${cols.filter(c=>!BR.has(c))})`);
+      ok(!/https?:\/\//.test(hc+hi), `step7/${nm}/${g}: no external links or fonts`);
+      const bad=tc.match(/Confidence|Risk:|Watch:|OPEN|Not placed|needs:|INVESTIGATION|Approvals|Before quoting|Alternatives|Rules:|standalone|INTERNAL|Partner \/ approvals/); ok(!bad, `step7/${nm}/${g}: customer report has internal text (${bad})`);
+      const m=(tc.match(/\$[\d,]+(\.\d+)?(?![\d,.])/g)||[]).length, tg=(tc.match(/\$[\d,]+(\.\d+)?(\/kVAR|\/kWh)? (MEASURED|CALCULATED|ASSUMED)/g)||[]).length; ok(m===tg, `step7/${nm}/${g}: every dollar figure in the customer report is labelled (${m} vs ${tg})`);
+      ok(!/\[(MEASURED|CALCULATED|ASSUMED)\]/.test(tc), `step7/${nm}/${g}: labels render as badges`);
+      ok(/INTERNAL/.test(ti) && /Plan confidence/.test(ti) && /Six tools/.test(ti), `step7/${nm}/${g}: internal report carries the appendix`);
+      for(const x of [...pl.groups.free,...pl.groups.pays]) ok(tc.includes(x.ctitle||x.title) && (x.notPriced || tc.includes(moneyR(x.added?x.added.v:x.values.annual.v))), `step7/${nm}/${g}: ${x.ctitle||x.title} and its figure are in the customer report`);
+      if(pl.total.saving>0) ok(tc.includes(moneyR(pl.total.saving)) && tc.includes(moneyR(pl.total.base)) && tc.includes(moneyR(pl.total.after)), `step7/${nm}/${g}: summary figures match the plan`);
+      ok(pl.combined.every(c=>tc.includes(moneyR(c.base))), `step7/${nm}/${g}: every site's bill is in the sites table`);
+      ok(!/solar(?! YYC)/i.test(tc.slice(0, tc.indexOf('3. Changes that cost nothing'))), `step7/${nm}/${g}: the report does not lead with solar`); } }
+  const sp=L.demoProject(ctx); sp.sites.forEach(s=>{s.files=[];}); sp.sites[0].contractInfo={term_end:'2027-06-30',exit_fee:'5000'}; const sr=L.run(ctx,sp), spl=C.plan(sr,sp), sc=txt(C.planReport(spl,'customer',{project:'x'}));
+  ok(!/today\s*\$|\$0 /.test(sc) && /retail contract shows/.test(sc), 'step7: a contract-only plan shows no bill and shows the contract');
+  const xs=txt(C.planReport(C.plan(L.run(ctx,L.demoProject(ctx)),L.demoProject(ctx)),'customer',{project:'<script>alert(1)</script>'})); ok(!/<script>alert/.test(C.planReport(C.plan(L.run(ctx,L.demoProject(ctx)),L.demoProject(ctx)),'customer',{project:'<script>alert(1)</script>'})), 'step7: names are escaped');
+}
 console.log(`${checks} checks, ${fails} failed`); process.exit(fails?1:0);

@@ -40,7 +40,7 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 ```
 python3 build.py                       # writes dist/index.html (or refuses)
 node harness/bills_lock.js             # demo bills must be identical
-node harness/snapshot.js step6d        # 0 changed = no unintended change (engine, plan, goal, step 5, battery, solar sizing, EV and screening values)
+node harness/snapshot.js step7         # 0 changed = no unintended change (engine, plan, goal, step 5, battery, solar sizing, EV and screening values)
 node harness/plan_check.js             # plan rules, must end "0 failed"
 node harness/compare.js demo v0 current
 node harness/compare.js r1 v0 current  # needs private/
@@ -301,3 +301,31 @@ The solar yield reference (`C.SOLAR_REF`) and the quote cost curve (`C.SOLAR_COS
 - These lines appear in the internal view's coverage only.
 - Checks: 648 pass. Against `step6c`: only `plan.coverage` entries changed (demo and the private case). Bills identical. Baseline `step6d` saved.
 - Open for Felix: geothermal and carport stay qualitative until a partner gives us screening rules we can cite.
+
+## Step 7: branded plan reports (`C.planReport` in `src/strategy_v2.js`; Reports tab in `src/ui.js`)
+- `C.planReport(plan, "customer" | "internal", {project, location, brand, date, printbar})` returns a complete HTML file. It's built from the same plan object as `planText`, so the numbers can't drift between the Strategy tab and the reports.
+- **Brand:** only the six Solar YYC colours (`C.REPORT_BRAND`), system fonts, no external links or fonts (works offline, prints to PDF from the browser).
+- **Customer sections:**
+  1. Summary: verdict or goal text; bill today, bill with the plan, saving (each labelled).
+  2. Your sites: what each rests on, bill today and with the plan, highest demand today and after.
+  3. Changes that cost nothing.
+  4. Equipment that pays for itself (cost, payback).
+  5. Equipment that doesn't pay, with the reason.
+  6. How we'd do it: the plan's order only, no invented durations.
+  7. Next steps: the documents we need.
+  - The footer explains MEASURED / CALCULATED / ASSUMED.
+  - Contract-only and no-data plans show no bill.
+- **Internal:** a marked cover, plus confidence, watch, risk, before-quoting and partner lines on every measure, plus an appendix holding the internal part of `planText` verbatim (overlap check, open items, battery and solar sizing, alternatives, sector defaults, six-tool coverage, rules).
+- **Reports tab:** "Plan report — customer" and "Plan report — internal" buttons, and a customer preview. They use the goal picked on the Strategy tab and the report branding from Settings.
+- The earlier "Customer proposal" and "Technical energy analysis" are unchanged; they still run on the older opportunity list and colours.
+- **Checks:** 872 pass, including on the private case, for every goal:
+  - brand colours only, no external links;
+  - no internal wording in the customer report;
+  - every dollar figure labelled;
+  - figures identical to the plan;
+  - solar not ahead of the no-cost changes;
+  - names escaped.
+- The plan values are unchanged against `step6d`. Baseline `step7` saved.
+- **Open for Felix:**
+  - Retire the earlier proposal (off-brand colours, older numbers) once the plan report is reviewed?
+  - A logo file, if we want one on the cover. No logo is built in.
