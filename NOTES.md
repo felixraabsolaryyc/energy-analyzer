@@ -1,0 +1,166 @@
+# Solar YYC Energy Analyzer: working notes
+
+Improving the live analyzer (claude.ai artifact "Solar YYC Energy Analyzer", version 1795728082-fe8d, Nov 26 2026) in steps.
+Nothing has been published back to the live page. Felix approved "improve, don't rebuild" on Dec 16 2026.
+
+## Files
+
+| Path | What it is | In git |
+|---|---|---|
+| `index.html` | Page template for `build.py` (HTML shell; script bodies are replaced from `src/`). Since Dec 16 it is the anonymised page; the original live page is kept only in `private/original_live_page.html` | yes |
+| `src/*.js` | The page's 16 inline scripts, split out. All edits happen here | yes |
+| `build.py` | Puts `src/` back into the page and writes `dist/index.html`. With no edits since the last template refresh the output is byte-identical to `index.html`. Includes a privacy guard (below) | yes |
+| `dist/index.html` | Built page to test or publish | no (rebuilt) |
+| `harness/lib.js` | Loads the engine files in Node without the page, and builds the demo project (the UI's own `demoTables()`) or a project from a HUF | yes |
+| `harness/snapshot.js` | Regression baseline: every value of every site result, flattened. `save <tag>` / diff against `<tag>`. Refuses to run if any analysis fails | yes |
+| `harness/compare.js` | Key figures and changed values by area between two baselines | yes |
+| `harness/bills_lock.js` + `bills_lock.json` | Demo bill-reconstruction lock: 1,762 bill lines (historic and forward rates), taken from the ORIGINAL engine | yes |
+| `harness/golden_demo_v0.json` | Demo baseline from the original live engine | yes |
+| `harness/golden_demo_current.json` | Demo baseline from the current engine | yes |
+| `harness/golden_demo_step2.json` | Demo baseline after step 2: engine values plus the plan | yes |
+| `harness/plan.js` | Prints the plan: `node harness/plan.js demo customer` or `... r1 internal` | yes |
+| `harness/plan_check.js` | Plan checks (394, including every goal): group rules and order, lines add up, labels, customer/internal split, six-tool coverage, a "nothing to fix" case | yes |
+| `harness/smoke.js` | Opens the built page in Chromium, runs the demo, opens the Development tab, reports page errors | yes |
+| `harness/run.js` | One-off run on any HUF (output goes to `private/scratch/`) | yes |
+| `private/` | Real customer files, their baselines, outputs and notes | **no** (git-ignored) |
+
+## Privacy (only synthetic demo data may be built into the page)
+- `private/` and `dist/` are in `.gitignore`. Real HUFs live only in `private/cases/`, and their baselines only in `private/baselines/`.
+- Real cases are named by code in anything committed: **R1** = a real ENMAX D310 site, 15-minute HUF Oct 2025 to Oct 2026. The name mapping is in `private/cases/cases.json`.
+- `build.py` refuses to write the page if it contains:
+  - an identifier listed in `private/markers.txt` (site IDs, HUF file names), or
+  - any customer name listed in `private/names.txt` (case-insensitive), or
+  - any AUC Rule 010 HUF record.
+
+  Tested: a planted site ID blocked the build.
+- **Dec 16: names that were already in the original live page were removed** (Development tab, code comments, the solar cost benchmark). Case codes used instead: **A** = two-site Calgary D310 test against onBuild, **B** = multi-site recreation facility, **C** = FortisAlberta Rate 61 engine check, **Q1** = rooftop solar installer quote, **R1** as above. The mapping is in `private/cases/case_codes.md`.
+- The first commit (`f0ab76b`) still has the original page, with those names, in its history. Squash it before pushing anywhere others can read.
+
+## How to test
+```
+python3 build.py                       # writes dist/index.html (or refuses)
+node harness/bills_lock.js             # demo bills must be identical
+node harness/snapshot.js step3         # 0 changed = no unintended change (engine, plan and goal values)
+node harness/plan_check.js             # plan rules, must end "0 failed"
+node harness/compare.js demo v0 current
+node harness/compare.js r1 v0 current  # needs private/
+node harness/smoke.js "$PWD/dist/index.html" "$PWD/private/scratch/smoke.png"
+```
+After a reviewed, intended change: `node harness/snapshot.js save <new tag>` and log it in the in-tool change log (`CHANGELOG` in `src/ui.js`).
+
+## Done
+
+### Step 0: setup
+Byte-identical rebuild, Node harness, baselines from the original engine (tag `v0`) and the current one (`current`), demo bill lock.
+
+### Fix 1: WSP-dated peaks and the ratchet window (`src/core.js`)
+- `hufDatedPeaks()`: ENMAX HUF demand records that carry a peak timestamp (code 4100 in R1) give the peaks from before the interval data, with their dates (record value ÷ 90%).
+- `ratchet()`: dated peaks count only while they are inside the window. With `ratchetWindow: "wsp_month"`, the window starts at the start of the same billing period one year earlier.
+  It is used only when the WSP's records match every period that way. It is labelled DERIVED with a warning, because the tariff text says "365 days ending with the last day of the bill period".
+- The HUF comparison infers code roles from the file: when B = max(4080, A) in every period, A is the ratchet. In R1, 4000 = max(4080, 4100), so 4100 is compared with the engine's ratchet.
+- `C.analyzeSite()` tries, in order: the tariff window with dated peaks, then the WSP window. If neither matches every record, it falls back to the old single back-calculated peak (`fitPrior`).
+
+### Fix 2: isolated peaks (`src/core.js`)
+- `M.isolated`: the month's normal level is its 4th-highest daily peak. An event is a day more than 25% and 5 kVA/kW above it, up to 3 days, capped at the highest normal day.
+  The old rule compared with the 2nd-highest day at 8%, which missed two-day events and flagged noise. Thresholds are first proposals to tune.
+- The steady-state value also treats WSP-dated earlier spikes as events when they are above the event limit for the site's normal load. Year 1 keeps them (they already happened).
+- The D310 → D300 review lists peaks above 150 kVA (data + WSP records) and the date the D310 test stopped being met. It is marked as depending on peak prevention.
+- The UI's opportunity detail shows Watch out for / Notes / Risk. The Development tab has a Change log table.
+
+## What changed against the original engine (v0 → current)
+
+**Demo (synthetic): no number changed.** All 1,762 bill lines are identical, and every bill total, ratchet premium and opportunity value is unchanged.
+Changes are text and new fields only:
+- The peak description now states the rule.
+- The D300 review lists the 150 kVA peaks and is marked as depending on peak prevention.
+- New fields: `elig.over150`, `S.isolated.info.rule/ref/days`, `watch`, `notes`, `dependsOn`.
+- The Foods plant's single designed event (Jan 14 2026) is still the only one found, and its value is unchanged.
+
+**R1 (real, ENMAX D310):**
+
+| Figure | Old engine | New engine | Why the new one is right |
+|---|---|---|---|
+| WSP billing-demand records matched | 14 of 24 | 24 of 24 | Billed demand now equals ENMAX's own code 4000 in every month. The old engine was wrong May–Sep 2026: it kept an assumed undated prior peak too long, and used a strict 365-day window ENMAX doesn't apply |
+| Bills, last 12 months | (base) | 3.6% lower | Follows from the corrected billed demand (May–Sep) |
+| Ratchet premium | (base) | lower by the same dollar amount | Same cause |
+| D310 → D300 and D410 rate reviews | (base) | 3.5% and 5.7% lower | Both compare against the corrected D310 bill: less billed demand means a smaller demand-charge gap between classes |
+| Prevent isolated peaks, year 1 | (base) | 0.8% higher | The March two-day event is now found (metered-demand saving in March) |
+| Prevent isolated peaks, steady state | = year 1 | about 11× year 1 | Steady state now means a year with no spikes, including the three spikes ENMAX's own records show before the data. Year 1 stays low because those spikes already sit in the ratchet window |
+| Period flags | 14 | 4 | 10 "ratchet look-back not covered" flags are gone because the WSP's dated records cover the window. The 4 holiday-status flags remain |
+| "Billed demand held up by past peaks" (investigate) | shown | gone | The gap it flagged is now explained and priced in the ratchet premium |
+
+Full figures for R1 are in `private/` (not committed).
+
+## Open items
+- Confirm the "same billing month a year later" ratchet window with ENMAX (it changes the month a peak drops out).
+- Peak event thresholds (25%, 5 kVA, up to 3 days) are first proposals.
+- The guard can only check names and identifiers listed in `private/`. On a machine without `private/`, only the HUF-record check runs.
+- From Felix's brief, still open: case A Local Access Fee (do not change to match onBuild), CHP unverified, 30% starter solar placeholder.
+
+## Step 2: the plan (`C.plan` in `src/strategy_v2.js`, panel on the Strategy tab)
+**What it does**
+- Three groups, in this order:
+  1. **Changes that cost nothing:** rate class, billing errors, contract terms, when the big loads run.
+  2. **Equipment that pays for itself,** ordered by payback.
+  3. **Equipment that doesn't pay,** with a one-line reason each.
+- "Nothing needs fixing" is said plainly. It names only the checks that actually ran. If demand or power factor couldn't be checked (no interval data), it says so and the plan's confidence is Low.
+- **Combined bill:** comes from `C.stackSite`, run only on the plan's own measures. Each line shows what the measure adds after the ones above it, so the lines add up to the total.
+  - A rate change stays in only if it still adds once the other measures are in.
+  - Equipment is judged on what it adds inside the plan, not on its standalone value. Anything that stops paying leaves, and the stack is re-run.
+- **Equipment with no price yet:** shown in group 2 as "pays back within 10 years at any installed price under $X" (and $/kVAR for PF).
+- **Payment route per measure:**
+  - Performance-based: rate, billing and demand fixes.
+  - Purchase: for solar this shows the 30% Clean Technology ITC, CCA Class 43.1, carbon credits ($30/t × 0.4303 t/MWh, 02 Method) and Solar Club where modelled, with the retail exit fee as a cost line (new contract field `exit_fee`, $).
+  - No capital (PPA / shared savings): the placement model where one exists.
+- **Labels:** every number is MEASURED (read from a customer or supplier document), CALCULATED (measured inputs plus the verified tariff) or ASSUMED (rests on a team default or assumed input). A check fails if any dollar figure in the customer view has no label.
+- **Confidence:** High / Medium / Low per measure. It drops for each missing input and names the document that restores it. Shown in the internal view only.
+- **Customer view:** verdict, the three groups, the combined bill and the next step (documents to send). No confidence, risks, watch-outs, approvals or open items.
+- **Internal view:** everything, plus the items not placed yet, alternatives considered and six-tool coverage for every site.
+- **Solar isn't judged until a retail energy price is on file.** Without one it is valued on delivery charges only, and calling it "doesn't pay" would be wrong. It goes under "not placed yet".
+- **Battery:** if a free peak-prevention measure exists, it says scheduling does the same for free. Otherwise it reports the battery screen (kWh needed per kVA shaved) and that a price is needed.
+
+**Fix found while building it:** `C.stackSite` valued peak prevention at its first-year figure. It kept ENMAX's dated earlier spikes in the ratchet, while the peaks measure on its own (Fix 1) removes them. Both now use `C.dropPriorEvents`. `stackSite(sr, { firstYear: true })` gives the first-year figure.
+
+**What moved**
+- Engine baselines: 0 of 41,503 values changed. Demo bill lock: 1,762 lines identical.
+- Strategy tab "Best combined": demo unchanged; R1 up by about 75% (now at the full peak saving; the old figure was the first-year one).
+- New baseline `step2` (42,054 values = engine + plan).
+- R1 plan (internal summary, details in `private/`): rate change and peak prevention, both no cost. Peak prevention reaches its full saving from the June 2027 bill. Solar not placed (no energy price). Battery not needed (scheduling does it).
+
+**Rules (Felix, Dec 16)**
+- "Pays" = payback within 10 years, after the tax credit and CCA where the analyzer models them (solar), and within the equipment's life.
+- Equipment without a tax model (PF, battery) is judged on simple payback. An owner that can't use the credit is judged on simple payback.
+- If the owner's tax status is unknown, the after-tax payback is used, confidence drops to Medium and the tax status is requested.
+- Still a proposal: the $100/yr floor.
+
+## Step 3: goals (`C.GOALS`, `applyGoal`, `C.goalFigure` in `src/strategy_v2.js`)
+- **Where the goal comes from:** the customer profile field `goal`, or the goal buttons on the plan panel. The default is "pay less for power".
+- **A goal never changes which group a measure is in, or the saving.** It sets the order inside each group, adds one figure per measure and writes the headline.
+
+| Goal | Figure per measure | How |
+|---|---|---|
+| Pay less for power | $ a year added in the plan | the stack (default order) |
+| Costs we can budget | Drop in the highest monthly bill | stack bill periods; adds up to the site's drop |
+| Improve the site without capital | Upfront cost to the customer | $0 for performance-based and PPA routes; the headline counts only no-cost measures in full (before any performance fee) and says a PPA saving is shared |
+| Keep the operation running | Changes how the site runs, yes or no | peak prevention and load scheduling = yes |
+| Add load without a bigger service | Drop in the year's highest demand (kVA/kW) | stack metered peaks; adds up to the site's drop; solar not counted (cloud rule) |
+| Emissions / ESG | t CO2e a year avoided | kWh avoided (solar: production) × 0.4303 t/MWh, 02 Method; a prevented spike moves load, so it counts as zero |
+
+- **Documents each goal asks for:**
+  - Budget: the retail contract.
+  - Running: critical loads and outage history.
+  - Add load: the service size and the planned load.
+  - Emissions: the target and reporting year.
+- **`stackSite` steps** now keep their per-period bills, peaks and kWh (`periods`).
+- **Not built:**
+  - Backup power sizing for "keep running" (needs the critical-load list; battery sizing is step 6).
+  - Bill volatility from retail price swings (needs the retail contract terms).
+- **Tested:** existing values unchanged against `step2-rules` (144 new fields only). New baseline `step3`.
+- **Old "Ranked opportunities" table:** still there with its 4 priorities. The goals replace it for the plan; remove it once the goals are reviewed.
+
+**Not in step 2 (later steps)**
+- Financing terms for PPA / shared savings (step 4).
+- Bill-only / contract-only modes and site-type defaults (step 5).
+- Carport, ground-mount and geothermal; EV and monitoring; battery sizing (step 6).
+- Branded customer and internal reports (step 7). The panel uses the page's existing styles.
+- The contract scanner doesn't read `exit_fee` yet; it is typed in by hand.

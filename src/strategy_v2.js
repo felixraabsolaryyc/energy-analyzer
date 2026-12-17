@@ -1,0 +1,676 @@
+
+/* Solar YYC Energy Analyzer — v2.0 strategy layer (Master Development Directive v2.0, Phase 2; added in 7.16, 2026-10-27).
+ * Pure functions on top of the existing engine, no DOM. Nothing here changes a bill, a tariff or an existing opportunity:
+ *  - C.dataGaps     what is still needed per site and for the customer, why, which calculations depend on it, required or not
+ *  - C.requestEmail a customer-facing request drafted from the gaps (text only; the analyzer never sends anything)
+ *  - C.scorecard    mechanic-style site health check; grey = not enough data (never shown as poor performance)
+ *  - C.rankOpps     opportunity ranking with every dimension and weight shown, under adjustable customer priorities
+ *  - C.stackSite    measures applied one after another on the residual load (no double counting), per site
+ *  - C.strategies   do nothing / no-cost / best hardware / financing (not built) / best combined, for the whole customer
+ * Every money figure comes from the engine's own scenarios; this file only orders, labels and compares them. */
+(function (root) {
+"use strict";
+const C = typeof module !== "undefined" ? require("./core.js") : root.Core;
+const { VER, EST, INV } = C.CONF;
+const ok = (x) => x !== null && x !== undefined && x !== "" && !(typeof x === "number" && isNaN(x));
+const money = (x) => ok(x) ? `$${Math.round(x).toLocaleString("en-CA")}` : "—";
+const sfx = (k) => String(k || "").replace(/^[^_]+_/, "");
+
+/* ------------------------------------------------------------------ customer profile (project.profile) */
+C.PROFILE_FIELDS = [
+  { k: "ownership", label: "Building ownership", opts: [["unknown", "Not known yet"], ["owned", "Owned by the customer"], ["leased", "Leased"]] },
+  { k: "leaseYears", label: "Years left on the lease", num: true, when: (p) => p.ownership === "leased" },
+  { k: "taxStatus", label: "Who would own equipment (tax status)", opts: [["unknown", "Not known yet"], ["taxable_corp", "Taxable Canadian corporation"], ["nonprofit", "Non-profit / charity"], ["municipal", "Municipality / public body"], ["other", "Other (sole proprietor, partnership…)"]] },
+  { k: "capital", label: "Capital available for projects", opts: [["unknown", "Not known yet"], ["constrained", "Limited: needs low or no upfront cost"], ["available", "Available: will invest for the best return"]] },
+  { k: "financing", label: "Financing preference", opts: [["unknown", "Not known yet"], ["cash", "Cash purchase"], ["loan", "Equipment loan"], ["lease", "Equipment lease"], ["ppa", "Power purchase agreement / third party"], ["open", "Open to options"]] },
+  { k: "roofAge", label: "Roof age (years)", num: true },
+  { k: "plans", label: "Planned expansion or electrification", text: true },
+  { k: "goal", label: "Customer's main goal", opts: [["pay", "Pay less for power"], ["budget", "Costs we can budget"], ["nocapital", "Improve the site without capital"], ["running", "Keep the operation running"], ["addload", "Add load without a bigger service"], ["esg", "Hit an emissions / ESG target"]] },
+  { k: "priority", label: "Rank opportunities for", opts: [["balanced", "Balanced"], ["capital", "Low upfront cost (capital-constrained)"], ["lifetime", "Largest long-term savings"], ["tenure", "Short payback (short lease)"]] },
+];
+C.profileOf = (project) => {
+  const p = { ownership: "unknown", taxStatus: "unknown", capital: "unknown", financing: "unknown", goal: "pay", priority: null, leaseYears: null, roofAge: null, plans: "", ...((project && project.profile) || {}) };
+  if (!p.priority) p.priority = p.ownership === "leased" && ok(p.leaseYears) && +p.leaseYears < 7 ? "tenure" : p.capital === "constrained" ? "capital" : p.capital === "available" ? "lifetime" : "balanced";
+  return p;
+};
+
+/* ------------------------------------------------------------------ data-gap engine */
+/** Requests per site, in priority order. need: "required" (a result shown today depends on it and stays ESTIMATED or unpriced
+ *  without it), "recommended" (needed before a proposal), "optional" (improves a screening). from: who can supply it.
+ *  Nothing is marked as held unless the project actually holds it. */
+C.dataGaps = function (sr, project) {
+  const s = sr.site || {}, sd = sr._sd || { files: s.files || [], info: {}, periods: [] }, out = [], prof = C.profileOf(project);
+  const opps = sr.opps || [], has = (suffix) => opps.find((o) => sfx(o.key) === suffix || o.key.endsWith("_" + suffix));
+  const PV = C.provOf ? C.provOf(s) : null, bundled = !!(PV && PV.bundled), W = C.shortName ? C.shortName(s.wsp || "") : s.wsp;
+  const add = (id, need, item, why, feeds, without, from, ask, status = "missing") => out.push({ id, site: s.name, need, item, why, feeds, without, from, ask, status });
+  const files = sd.files || s.files || [];
+  if (!files.length) add("huf", "required", "Historical Usage File (12–24 months)", "Every calculation starts from the measured usage.", ["all bills", "all savings"],
+    "Nothing can be calculated.", s.wsp || "WSP", `Your Historical Usage File from ${W || "your wire service provider"} for the last 24 months (we can request it with your signed authorization).`);
+  const inv = (s.invoices || []), verifiedInv = inv.filter((i) => i.verified).length;
+  if (!s.rate || !s.rateSource || s.rateSource === "unknown") add("rate", "required", "Rate code confirmed on an invoice", "The rate class decides every delivery charge; it is never assumed from size.", ["bill rebuild", "rate review"],
+    "Bills are not calculated or rest on an unconfirmed rate.", "customer", "A recent electricity invoice (all pages) so we can confirm your rate code.");
+  if (!verifiedInv) add("invoice", "required", "One or more recent invoices (all pages)", "Reconciles our rebuilt bill with what was actually charged and confirms billed demand.", ["bill reconciliation", "billing-error check", "moving ESTIMATED to VERIFIED"],
+    "All savings stay ESTIMATED; billing errors cannot be found.", "customer", "Your last 2–3 electricity invoices, all pages (the detail pages show each charge).", inv.length ? "partial" : "missing");
+  const ci = s.contractInfo || {};
+  if (!bundled && !Object.keys(ci).length) add("contract", "required", "Current retail electricity contract", "Needed to judge whether your energy price and terms are competitive, when you can renew, and how solar exports would be credited.",
+    ["retail purchasing review", "solar export credit", "contract volume band"], ok(s.retailRate) ? "Energy price known from a bill, but term, exit fee and volume band are not." : "Retail energy is valued at an ASSUMED market rate or not priced.",
+    "customer", "A copy of your current electricity retail contract (or the retailer's name, price, start and end date, and any exit fee).", ok(s.retailRate) ? "partial" : "missing");
+  if (ci.term_end) { const d = Date.parse(ci.term_end); if (!isNaN(d) && d - Date.now() < 183 * 86400000) add("renewal", "recommended", `Retail contract ends ${ci.term_end}: renewal options`, "A contract ending within six months is the moment to compare offers.", ["retail purchasing review"],
+    "The contract may roll onto a default or market rate.", "customer / retailer", `Your retailer's renewal offer and any notice period, since the contract ends ${ci.term_end}.`); }
+  if (!bundled && !ok(s.retailRate) && Object.keys(ci).length) add("retail_rate", "required", "Retail energy price", "Values every kWh saved.", ["solar value", "after-hours load value"], "kWh savings use an ASSUMED market rate.", "customer", "An invoice showing your energy price per kWh.");
+  (sr.missing || []).forEach((m) => { // the engine's own list, kept word for word
+    if (/Historical Usage File|rate code|invoice|Retail energy price|retail energy price/i.test(m.item)) return;
+    const req = /Municipal|Local Access|kVA|Interval|Contract km|Billed|demand interval|AESO|Confirmation/i.test(m.item);
+    add("engine:" + m.item.slice(0, 40), req ? "required" : "recommended", m.item, m.why, ["bill rebuild"], req ? "The affected charges stay estimated or unpriced." : "Annual figures carry more uncertainty.", /Interval|HUF|usage history|kVA demand/i.test(m.item) ? "WSP" : "customer", m.item + ".");
+  });
+  if (!s.voltage || s.voltage === "unknown") add("voltage", "required", "Service voltage and transformer ownership", "Decides which rate classes you qualify for and how power factor correction would be designed.", ["rate eligibility", "PF correction design"], "Rate alternatives that depend on voltage stay unconfirmed.", "customer / electrician", "Your main service voltage and whether you or the utility own the transformer (a photo of the main switchgear nameplate helps).");
+  else if (has("pf") && has("pf").annual > 0) add("sld", "recommended", "Single-line diagram and main motor loads", "Power factor correction is sized and located from the electrical layout; harmonics must be checked.", ["PF correction sizing and cost"], "The PF saving is a tariff estimate; equipment size and cost are not known.", "customer / electrician", "Your electrical single-line diagram (if one exists) and a list of large motors, compressors or VFDs.");
+  if (sr.priorPeakApplied) add("prior_peak", "required", `A bill from before ${sd.periods && sd.periods[0] ? C.iso(sd.periods[0].start) : "the usage file"} showing billing demand`, "The first months use a prior peak back-calculated from the WSP's records (DERIVED).", ["demand charges", "ratchet savings"], "The early-period demand charges rest on a DERIVED value.", "customer", "An older invoice that shows the billing demand for the months before your usage file starts.");
+  if (sr.contract) add("mda", "required", "Minimum (contract) demand agreement", "Lowering contract demand may require repaying part of the utility's investment.", ["contract demand review"], "The gross saving is known but the repayment is not.", "customer / WSP", "Your minimum demand or contract demand agreement with the utility.");
+  if (has("peaks") || opps.some((o) => /_ops_/.test(o.key))) add("schedule", "recommended", "Operating schedule and explanation of the peak events", "Confirms whether the peaks and after-hours loads are avoidable.", ["peak prevention", "after-hours load"], "Operational savings remain ESTIMATED or unquantified.", "customer", "Your normal operating hours and shifts, and what was running on the peak dates we list.");
+  const sol = opps.find((o) => /_solar$/.test(o.key)), auto = sol && /assumed starter system/i.test(sol.title || ""), quick = sol && /ROUGH ESTIMATE/.test(sol.title || "");
+  if (auto || quick || opps.some((o) => /_solar_screen$/.test(o.key))) add("roof", "recommended", "Roof area, age and structure, or an existing solar design", "Solar is sized today from an ASSUMED starter system or a rough estimate, not from your roof.", ["solar size", "production", "installed cost"],
+    "Solar figures are illustrations only.", "customer / site visit", "Roof dimensions or drawings, roof age and planned replacement, and any solar design or quote you already have.");
+  if (opps.some((o) => /_chp$/.test(o.key))) add("gas", "optional", "12 months of natural gas bills and the heat load", "Combined heat and power only pays when its heat is used.", ["CHP screening"], "CHP stays INVESTIGATION REQUIRED.", "customer", "Your last 12 months of natural gas bills and what the gas heats (space, water, process).");
+  if ((sd.info && sd.info.days || 0) >= 360 && sd.periods && sd.periods.length && sd.periods[sd.periods.length - 1].end - sd.periods[0].start < 700 && !out.some((x) => /24 months/.test(x.item)))
+    add("history24", "recommended", "24 months of usage history", "Demand ratchets look back 365 days, so the first year of a 12-month file has incomplete ratchet history.", ["ratchet savings", "year-1 savings"], "Year-1 savings carry more uncertainty.", s.wsp || "WSP", "A 24-month Historical Usage File.");
+  return out;
+};
+/** Customer-level questions from the profile (asked once per customer, not per site). */
+C.profileGaps = function (project, res) {
+  const p = C.profileOf(project), out = [], sites = (res && res.sites) || [];
+  const equip = sites.some((s) => (s.opps || []).some((o) => o.equipment && o.annual > 0)), solar = sites.some((s) => (s.opps || []).some((o) => /_solar$/.test(o.key)));
+  const add = (id, need, item, why, feeds, without, ask) => out.push({ id, site: "Customer", need, item, why, feeds, without, from: "customer", ask, status: "missing" });
+  if (p.ownership === "unknown") add("ownership", equip ? "required" : "recommended", "Building ownership or lease, and years left on a lease", "Decides who can own equipment and whether a payback fits inside the time you will occupy the building.", ["equipment recommendations", "financing options", "ranking"], "Equipment is ranked without knowing your time horizon.", "Do you own the building? If leased, how many years are left and does the lease allow equipment on the roof?");
+  else if (p.ownership === "leased" && !ok(p.leaseYears)) add("lease", "required", "Years left on the lease", "Paybacks longer than the lease cannot be recovered by the tenant.", ["ranking", "financing options"], "Short-tenure ranking cannot be applied.", "How many years are left on your lease, and are there renewal options?");
+  if (solar && p.taxStatus === "unknown") add("tax", "recommended", "Who would own the equipment and its tax status", "The solar cash flow ASSUMES a 30% Clean Technology Investment Tax Credit and CCA; these depend on the owner being eligible.", ["solar cash flow", "incentive eligibility", "PPA vs ownership"], "Tax benefits in the solar cash flow are unconfirmed.", "Which legal entity would own the equipment, and is it a taxable corporation? (Your tax advisor confirms eligibility.)");
+  if (equip && p.capital === "unknown") add("capital", "optional", "Capital budget or financing preference", "Changes which option ranks first: lowest upfront cost or largest long-term savings.", ["ranking", "financing comparison"], "Ranking uses balanced priorities.", "Roughly what budget could you commit, and would you prefer to pay cash, finance, or have a third party own the equipment?");
+  if (!p.plans) add("plans", "optional", "Planned expansion, new equipment or electrification", "New load changes rate eligibility, demand and solar sizing.", ["rate review", "solar size"], "Recommendations assume today's load continues.", "Are you planning to add equipment, EV chargers, heat pumps or space in the next 3 years?");
+  return out;
+};
+/** Plain-text request a salesperson can paste into an email after review. Lists only items the customer can supply. */
+C.requestEmail = function (project, gaps, from) {
+  const cust = gaps.filter((g) => /customer/.test(g.from)), rank = { required: 0, recommended: 1, optional: 2 };
+  const uniq = [...new Map(cust.sort((a, b) => rank[a.need] - rank[b.need]).map((g) => [g.ask, g])).values()];
+  const wsp = gaps.filter((g) => !/customer/.test(g.from));
+  if (!uniq.length && !wsp.length) return "";
+  const lines = [`Hi,`, ``, `Thanks for sharing your electricity information. To finish the analysis for ${project && project.name ? project.name : "your business"} and make sure every number is confirmed rather than estimated, could you send us the following:`, ``];
+  uniq.forEach((g, i) => lines.push(`${i + 1}. ${g.ask}${g.need === "optional" ? " (helpful, not essential)" : ""}`, `   Why: ${g.why}`));
+  if (wsp.length) lines.push(``, `With your written authorization we can also ask your wire service provider for: ${[...new Set(wsp.map((g) => g.item))].join("; ")}.`);
+  lines.push(``, `Until these arrive, any savings we show are estimates and are labelled that way.`, ``, `Thank you,`, from || "Solar YYC");
+  return lines.join("\n");
+};
+
+/* ------------------------------------------------------------------ scorecard */
+/** Statuses: green / yellow / orange / red, or grey when the data to judge is missing. Each category says which way its colours read. */
+C.SCORE_STATUS = { green: "Good", yellow: "Worth a look", orange: "Act", red: "Act now", grey: "Not enough data" };
+C.scorecard = function (sr, project, gaps) {
+  const s = sr.site || {}, opps = sr.opps || [], f = sr.baseFwd, cards = [], prof = C.profileOf(project);
+  const PV = C.provOf ? C.provOf(s) : null, bundled = !!(PV && PV.bundled);
+  const find = (re) => opps.filter((o) => re.test(o.key));
+  const best = (re) => find(re).filter((o) => o.conf !== INV && o.annual > 0).sort((a, b) => b.annual - a.annual)[0] || null;
+  const conf = (o) => !o ? "—" : o.conf === VER ? "High" : o.conf === EST ? "Medium" : "Low";
+  const card = (id, name, family, status, evidence, criteria, potential, action, confidence) => cards.push({ id, name, family, status, evidence, criteria, potential: ok(potential) ? potential : null, action, confidence });
+  const band = (x, t) => x <= t[0] ? "green" : x <= t[1] ? "yellow" : x <= t[2] ? "orange" : "red";
+  const priced = !!(f && f.total > 0 && sr.engine);
+  // 1 tariff efficiency
+  { const crit = "Best eligible rate saving as a share of delivery (wires) charges: ≤1% green, ≤3% yellow, ≤6% orange, above red. Grey without a verified tariff engine and a rate code.";
+    if (!priced) card("tariff", "Rate class (tariff efficiency)", "cost", "grey", sr.engine ? "Bills could not be calculated (rate code or prices missing)." : `No verified ${s.wsp || ""} tariff engine for this site.`, crit, null, "Confirm the rate code on an invoice.", "—");
+    else { const o = best(/_rate_/), und = find(/_rate_/).filter((x) => x.conf === INV).length, pct = o && f.wires ? o.annual / f.wires * 100 : 0;
+      card("tariff", "Rate class (tariff efficiency)", "cost", o ? band(pct, [1, 3, 6]) : und ? "yellow" : "green",
+        o ? `${o.title}: ${money(o.annual)}/yr (${pct.toFixed(1)}% of ${money(f.wires)} delivery charges).` : und ? `${und} alternative rate(s) could not be judged from the data.` : `No cheaper eligible ${s.rate} alternative found in the rate comparison.`,
+        crit, o ? o.annual : null, o ? o.next : und ? "Collect the data the rate comparison asks for." : "None: re-check when the rates change in January.", o ? conf(o) : "Medium"); } }
+  // 2 purchasing
+  { const ci = s.contractInfo || {}, crit = "Can only be judged against the customer's own contract. Orange when the contract ends within 6 months. The analyzer holds no verified market price benchmark, so a price is never called competitive or not.";
+    if (bundled) card("purchasing", "Electricity purchasing", "cost", "grey", `${C.shortName(s.wsp)} bills a bundled regulated price: no retailer to compare.`, crit, null, "None.", "—");
+    else if (!Object.keys(ci).length) card("purchasing", "Electricity purchasing", "cost", "grey", ok(s.retailRate) ? `Energy price on file ${(s.retailRate * 100).toFixed(3)}¢/kWh (${s.retailSource === "bill" ? "from a bill" : "entered"}); contract terms not on file.` : "No retail contract or bill price on file.", crit, null, "Request the retail contract.", "—");
+    else { const end = Date.parse(ci.term_end), soon = !isNaN(end) && end - Date.now() < 183 * 86400000, past = !isNaN(end) && end < Date.now();
+      card("purchasing", "Electricity purchasing", "cost", past ? "red" : soon ? "orange" : "yellow", `${ci.retailer || "Retailer"} ${ci.product || ""}${ci.term_end ? `, ends ${ci.term_end}` : ", end date not on file"}${ok(ci.energy_rate_per_kwh) ? `, ${(ci.energy_rate_per_kwh * 100).toFixed(3)}¢/kWh` : ""}.${past ? " The end date has passed: the site may be on a default rate." : ""}`,
+        crit, null, soon || past ? "Compare renewal offers now (check exit fees and volume band first)." : "Diary the renewal window six months before the end date.", "Medium"); } }
+  // 3 demand management
+  { const crit = "Avoidable demand cost (old peaks still billed through the ratchet + isolated peak events) as a share of demand charges: ≤3% green, ≤8% yellow, ≤15% orange, above red. Grey without demand data.";
+    const dem = f && f.demand, pk = best(/_peaks$/), rp = sr.ratchetPrem && sr.ratchetPrem.total > 0 ? sr.ratchetPrem.total : 0;
+    if (!priced || !(dem > 0)) card("demand", "Demand management", "cost", "grey", "No billed demand charges could be calculated (no demand data or no tariff).", crit, null, "Get interval or demand data.", "—");
+    else { const av = (pk ? pk.annual : 0), pct = (av + rp) / dem * 100;
+      card("demand", "Demand management", "cost", band(pct, [3, 8, 15]), `Demand charges ${money(dem)}/yr. ${rp > 1 ? `Last year about ${money(rp)} came from ratchets (billing on an earlier, higher peak). ` : "No material ratchet premium last year. "}${pk ? `Isolated peaks worth ${money(pk.annual)}/yr if avoidable.` : "No isolated peak events found."}${sr.cons && sr.cons.lf ? ` Load factor ${(sr.cons.lf * 100).toFixed(0)}%.` : ""}`,
+        crit, av || null, pk ? pk.next : "Keep start-ups staggered; no action found.", pk ? conf(pk) : "Medium"); } }
+  // 4 power factor
+  { const pf = sr.pf || {}, crit = "PF at monthly peaks: ≥0.95 green, ≥0.90 yellow, ≥0.85 orange, below red, where the tariff charges for kVA or low PF. Green with a note where the tariff has no PF charge. Grey without kVA/kVARh data.";
+    const o = best(/_pf$/), m = pf.minPfAtPeaks || pf.energyPf, pfm = C.pfMatters ? C.pfMatters(s.wsp, s.rate) : true;
+    if (!["measured", "approximate"].includes(pf.reliability) || !ok(m)) card("pf", "Power factor", "cost", "grey", "No kVA or kVARh data: power factor not measured.", crit, null, "Ask the WSP whether kVA/kVARh interval data is available.", "—");
+    else if (!pfm) card("pf", "Power factor", "cost", "green", `Lowest PF at monthly peaks ${m.toFixed(2)}, but ${s.rate} has no kVA or PF charge.`, crit, 0, "None for billing.", "High");
+    else card("pf", "Power factor", "cost", m >= 0.95 ? "green" : m >= 0.9 ? "yellow" : m >= 0.85 ? "orange" : "red", `Lowest PF at monthly peaks ${m.toFixed(2)}${pf.energyPf ? `, energy-weighted ${pf.energyPf.toFixed(2)}` : ""} (${pf.method}).${o ? ` Correction to 0.95 worth ${money(o.annual)}/yr.` : ""}`,
+      crit, o ? o.annual : null, o ? o.next : "None.", o ? conf(o) : pf.reliability === "measured" ? "High" : "Medium"); }
+  // 5 load profile
+  { const pr = sr.profile, c = sr.cons || {}, crit = "Night base load as a share of the average load: ≤40% green, ≤60% yellow, ≤80% orange, above red (a high share means much of the energy is used when nobody may be working). For information: some processes run around the clock. Grey without interval data.";
+    if (!pr || !ok(pr.baseKw) || !c.annualKwh) card("profile", "Load profile", "cost", "grey", "No interval data: no load shape.", crit, null, "Get interval data.", "—");
+    else { const avg = c.annualKwh / 8760, sh = pr.baseKw / avg * 100;
+      card("profile", "Load profile", "cost", band(sh, [40, 60, 80]), `Overnight base load ${pr.baseKw.toFixed(1)} kW = ${sh.toFixed(0)}% of the ${avg.toFixed(1)} kW average.${c.lf ? ` Load factor ${(c.lf * 100).toFixed(0)}%.` : ""}`, crit, null, sh > 60 ? "Ask what runs overnight; confirm on a walk-through." : "None.", "High"); } }
+  // 6 operational efficiency
+  { const ob = (sr.obs || []).filter((o) => o.sel !== "peaks"), crit = "Measured after-hours / weekend patterns flagged by the engine: none green, one yellow, two or more orange. Never red without a site audit. Grey without interval data.";
+    if (!sr.profile) card("ops", "Operational efficiency", "cost", "grey", "No interval data.", crit, null, "Get interval data.", "—");
+    else card("ops", "Operational efficiency", "cost", ob.length === 0 ? "green" : ob.length === 1 ? "yellow" : "orange", ob.length ? ob.map((o) => o.measured).join(" ") : "No unusual after-hours or weekend load measured.", crit, null, ob.length ? "Walk-through with the facility manager." : "None.", ob.length ? "Low" : "Medium"); }
+  // 7 solar
+  { const o = opps.find((x) => /_solar$/.test(x.key)), crit = "Opportunity strength from simple payback (installed cost ÷ year-1 savings, before tax effects): ≤8 yr green, ≤12 yellow, ≤16 orange, longer red. Grey when retail energy or exports are not priced, or no cost. An ASSUMED starter system is marked Low confidence.";
+    if (!o) card("solar", "Solar opportunity", "opportunity", "grey", opps.some((x) => /_solar_screen$/.test(x.key)) ? "Not modelled for this site yet (screening only)." : "Not modelled.", crit, null, "Enter a design or roof estimate on the Analyze tab.", "—");
+    else if (/NOT priced|not credited|not priced/i.test(o.why || "") || !(o.cost > 0)) card("solar", "Solar opportunity", "opportunity", "grey", `${o.title}: ${money(o.annual)}/yr, but ${!(o.cost > 0) ? "no installed cost" : "retail energy or exports are not priced, so value is understated"}.`, crit, o.annual, "Enter the retail price from a bill (and a cost).", "Low");
+    else { const pb = o.payback, auto = /assumed starter/i.test(o.title);
+      card("solar", "Solar opportunity", "opportunity", !pb ? "red" : pb <= 8 ? "green" : pb <= 12 ? "yellow" : pb <= 16 ? "orange" : "red", `${o.title}: ${money(o.annual)}/yr on ${money(o.cost)}, simple payback ${pb ? pb.toFixed(1) + " yr" : "none"}.${auto ? " Size and cost are ASSUMED (no roof data)." : ""}`, crit, o.annual, o.next, auto ? "Low" : conf(o)); } }
+  // 8 battery
+  { const o = opps.find((x) => /_battery$/.test(x.key)), sc = sr.S && sr.S.screen, crit = "Opportunity strength from simple payback: ≤8 yr green, ≤12 yellow, ≤16 orange, longer or loss red. Grey until a battery size and cost are modelled.";
+    if (!o) card("battery", "Battery opportunity", "opportunity", "grey", sc ? `Not modelled. Screening: shaving ${sc.map((x) => `${x.reduction} ${sr.unit || "kVA"} needs ${Math.ceil(x.energy)} kWh on the worst day`).join("; ")}.` : "Not modelled.", crit, null, "Model a battery size on the Scenario explorer.", "—");
+    else { const pb = o.payback; card("battery", "Battery opportunity", "opportunity", !(o.annual > 0) ? "red" : !pb ? "grey" : pb <= 8 ? "green" : pb <= 12 ? "yellow" : pb <= 16 ? "orange" : "red",
+      `${o.title}: ${money(o.annual)}/yr${o.cost ? ` on ${money(o.cost)}` : ", no cost entered"}${o.upper ? `; perfect-foresight upper bound ${money(o.upper)}/yr` : ""}.`, crit, o.annual, o.annual > 0 ? o.next : "Not worthwhile at this size: try another size or skip.", conf(o)); } }
+  // 9 financing readiness
+  { const crit = "Readiness to compare financing: grey until ownership, tax status and capital preference are known; orange when a lease has under 7 years left (limits ownership options); yellow when known (the financing comparison itself is Phase 3 and not built). Never green: no lender or financing product is verified in the analyzer.";
+    const known = prof.ownership !== "unknown" && prof.taxStatus !== "unknown" && prof.capital !== "unknown";
+    const shortL = prof.ownership === "leased" && ok(prof.leaseYears) && +prof.leaseYears < 7;
+    card("financing", "Financing readiness", "readiness", shortL ? "orange" : known ? "yellow" : "grey", shortL ? `Leased with ${prof.leaseYears} years left: equipment paybacks must fit the lease or transfer with it.` : known ? `Ownership ${prof.ownership}, tax status ${prof.taxStatus.replace("_", " ")}, capital ${prof.capital}.` : "Customer ownership, tax status or capital preference not recorded (Strategy tab → Customer profile).", crit, null, known ? "Financing comparison comes with the Phase 3 finance engine." : "Fill in the customer profile.", "—"); }
+  // 10 incentives
+  { const crit = "Grey until the incentive registry (Phase 3) holds programs verified against official sources. The solar cash flow ASSUMES the 30% Clean Technology ITC; that is an assumption, not a verified eligibility.";
+    card("incentives", "Incentive eligibility", "readiness", "grey", `No incentive program is verified in the analyzer yet.${["nonprofit", "municipal"].includes(prof.taxStatus) ? " The owner is not a taxable corporation, so the ITC assumed in the solar cash flow may not be available to it (confirm with a tax advisor)." : ""}`, crit, null, "Confirm owner and tax status; programs are checked case by case until the registry exists.", "—"); }
+  // 11 data completeness
+  { const req = (gaps || []).filter((g) => g.need === "required"), crit = "Required items still missing: 0 green, 1–2 yellow, 3–4 orange, 5+ red.";
+    card("data", "Data completeness", "readiness", req.length === 0 ? "green" : req.length <= 2 ? "yellow" : req.length <= 4 ? "orange" : "red", req.length ? `${req.length} required: ${req.map((g) => g.item).join("; ")}.` : "No required item missing.", crit, null, req.length ? "Send the request on this tab." : "None.", "High"); }
+  return cards;
+};
+
+/* ------------------------------------------------------------------ ranking */
+C.RANK_PROFILES = {
+  balanced: { label: "Balanced", w: { savings: 0.30, cost: 0.15, payback: 0.15, confidence: 0.20, complexity: 0.10, time: 0.10 } },
+  capital: { label: "Low upfront cost", w: { savings: 0.20, cost: 0.30, payback: 0.20, confidence: 0.15, complexity: 0.10, time: 0.05 } },
+  lifetime: { label: "Largest long-term savings", w: { savings: 0.45, cost: 0.05, payback: 0.10, confidence: 0.20, complexity: 0.10, time: 0.10 } },
+  tenure: { label: "Short payback (short lease)", w: { savings: 0.20, cost: 0.20, payback: 0.30, confidence: 0.15, complexity: 0.05, time: 0.10 } },
+};
+C.RANK_DIMS = {
+  savings: "Annual net savings, scaled to the largest found here (log scale)",
+  cost: "Upfront cost: none 100; under $10k 80; under $50k 60; under $250k 35; above 15; equipment with no cost yet 30",
+  payback: "Simple payback: no cost 100; ≤2 yr 90; ≤5 75; ≤8 55; ≤12 35; longer 15; unknown 30",
+  confidence: "VERIFIED 100, ESTIMATED 60, INVESTIGATION REQUIRED 20",
+  complexity: "Administrative 90, operational 70, power factor 45, other equipment 30",
+  time: "Time to see savings: administrative 80, operational 85, power factor 55, equipment 35",
+};
+C.rankOpps = function (res, profileKey, project) {
+  const P = C.RANK_PROFILES[profileKey] || C.RANK_PROFILES.balanced, prof = C.profileOf(project);
+  const all = (res.sites || []).flatMap((s) => (s.opps || []).map((o) => ({ o, site: s.site.name }))).filter(({ o }) => !/_pf_none$/.test(o.key));
+  const net = (o) => ok(o.net) ? o.net : ok(o.annual) ? o.annual - (o.om || 0) : null;
+  const maxNet = Math.max(1, ...all.map(({ o }) => net(o) || 0));
+  const rows = all.map(({ o, site }) => {
+    const n = net(o), eq = !!o.equipment, cat = o.category;
+    const sc = {
+      savings: n > 0 ? 100 * Math.log10(1 + n) / Math.log10(1 + maxNet) : 0,
+      cost: !eq && !(o.cost > 0) ? 100 : !(o.cost > 0) ? 30 : o.cost < 1e4 ? 80 : o.cost < 5e4 ? 60 : o.cost < 2.5e5 ? 35 : 15,
+      payback: !(o.cost > 0) ? (eq ? 30 : 100) : !o.payback ? (n > 0 ? 30 : 0) : o.payback <= 2 ? 90 : o.payback <= 5 ? 75 : o.payback <= 8 ? 55 : o.payback <= 12 ? 35 : 15,
+      confidence: o.conf === VER ? 100 : o.conf === EST ? 60 : 20,
+      complexity: cat === "Administrative" ? 90 : cat === "Operational" ? 70 : cat === "Demand & power factor" ? 45 : 30,
+      time: cat === "Administrative" ? 80 : cat === "Operational" ? 85 : cat === "Demand & power factor" ? 55 : 35,
+    };
+    let score = Object.entries(P.w).reduce((a, [k, w]) => a + w * sc[k], 0); const flags = [];
+    if (!(n > 0) && ok(n)) { flags.push("Loses money as modelled"); score = 0; }
+    if (!ok(n)) flags.push("Value not known yet");
+    if (prof.ownership === "leased" && ok(prof.leaseYears) && o.payback && o.payback > +prof.leaseYears) { flags.push(`Payback ${o.payback.toFixed(1)} yr is longer than the ${prof.leaseYears} years left on the lease`); score *= 0.5; }
+    if (/assumed starter|ROUGH ESTIMATE/i.test(o.title || "")) flags.push("Size and cost ASSUMED");
+    return { key: o.key, site, title: o.title, category: cat, conf: o.conf, net: n, cost: o.cost || null, payback: o.payback || null, scores: sc, score: Math.round(score * 10) / 10, flags, oldPriority: o.priority };
+  });
+  rows.sort((a, b) => b.score - a.score);
+  return { profile: profileKey in C.RANK_PROFILES ? profileKey : "balanced", label: P.label, weights: P.w, dims: C.RANK_DIMS, rows };
+};
+
+/* ------------------------------------------------------------------ stacked scenarios (no double counting) */
+const ORDER = [["rate", "Administrative"], ["peaks", "Operational"], ["pf", "Demand & power factor"], ["solar", "Equipment"], ["battery", "Equipment"]];
+/** Applies the site's positive, non-INVESTIGATION measures in a fixed order — rate class, peak prevention, PF correction, solar,
+ *  battery (the battery dispatches on the load left after solar) — each on the residual load and bills of the previous ones.
+ *  Each step's value is the change in the site's total bill from adding it. Solar counts only its per-kWh charges and export
+ *  credit (the headline rule since 7.0); its modelled demand change is reported, not counted. */
+C.stackSite = function (sr, how = {}) {
+  const sd = sr._sd, opts = sr._opts || {}, opps = sr.opps || [], excluded = [];
+  if (!sd || !sd.engine || !sr.baseFwd || !sd.ttm || !sd.ttm.length) return { site: sr.site && sr.site.name, steps: [], total: 0, error: "Bills could not be calculated for this site, so measures cannot be combined." };
+  const pick = [];
+  const rateO = opps.filter((o) => /_rate_/.test(o.key) && o.combine && o.combine.rate && o.conf !== INV && o.annual > 0)[0];
+  if (rateO) pick.push({ id: "rate", o: rateO, alt: rateO.combine.rate });
+  for (const [id] of ORDER.slice(1)) { const o = opps.find((x) => sfx(x.key) === id || x.key.endsWith("_" + id)); if (!o) continue;
+    if (o.conf === INV) { excluded.push({ title: o.title, reason: "needs investigation first" }); continue; }
+    if (!(o.annual > 0)) { excluded.push({ title: o.title, reason: "loses money on its own" }); continue; }
+    pick.push({ id, o }); }
+  for (const o of opps) { if (/_chp$/.test(o.key)) excluded.push({ title: o.title, reason: "screening only; overlaps solar and needs gas data" });
+    if (/_ops_/.test(o.key)) excluded.push({ title: o.title, reason: "reducible load not known until confirmed on site" });
+    if (/_contract$/.test(o.key)) excluded.push({ title: o.title, reason: "repayment amount unknown" });
+    if (/_placement$/.test(o.key)) excluded.push({ title: o.title, reason: "third-party structure: compared separately" }); }
+  const alt = rateO ? rateO.combine.rate : null, rd = opts.rateDate, unit = sr.unit, steps = [];
+  const so = opts.solar, S = sr.S || {};
+  let prev = null, prevComp = new Map(), total = 0;
+  const comp = (r) => new Map((r.steady.byComponent || []).map((c) => [c.key, c]));
+  for (let i = 0; i < pick.length; i++) {
+    const mods = pick.slice(0, i + 1).filter((x) => x.id !== "rate").map((x) => x.id === "peaks" ? "isolated" : x.id);
+    if (!sd.prof && mods.some((m) => m !== "pf")) { excluded.push({ title: pick[i].o.title, reason: "billing-period data has no load shape to stack on" }); pick.splice(i, 1); i--; continue; }
+    const label = "Stack: " + pick.slice(0, i + 1).map((x) => x.o.title).join(" + ");
+    let r;
+    if (sd.prof && mods.length) r = C.scenario(sd, (p) => { let x = p; for (const m of mods) x = C.applyMod(m, x, opts, unit)[0]; return [x, {}]; }, label, rd, alt, mods.includes("pf"), mods.includes("isolated") && !how.firstYear ? C.dropPriorEvents(unit) : undefined);
+    else if (mods.includes("pf")) { const kw = new Map(sd.periods.map((p) => [p.start, p.kw])); r = C.periodScenario(sd, (k, p) => p && kw.get(p.start) ? Math.min(k, kw.get(p.start) / 0.95) : k, label, rd, alt, "kva", false, true); }
+    else { const c = C.compareRuns(label, sd.site, sd.ttm, sd.hist, sd.ttm, sd.hist, C.params(sd.site, null, rd), C.params(sd.site, alt, rd)); r = { label, steady: c, info: {} }; }
+    const cm = comp(r), st = r.steady, f = st.factor;
+    const billChange = st.annual - (prev ? prev.steady.annual : 0); let inc = billChange, notCounted = 0, credit = 0;
+    if (pick[i].id === "solar") {
+      const per = [...cm.values()].filter(C.PER_KWH).reduce((a, c) => a + (c.savings - ((prevComp.get(c.key) || {}).savings || 0)), 0) * f;
+      const sx = S.solar && S.solar.info && S.solar.info.ttmExportKwh, nx = r.info && r.info.ttmExportKwh;
+      credit = S.solar && S.solar.credit ? (sx > 0 && ok(nx) ? S.solar.credit * nx / sx : S.solar.credit) : 0;
+      notCounted = inc - per; inc = per + credit;
+    } // a step after solar (battery) is measured on the bill that already includes solar's modelled demand change
+    total += inc;
+    steps.push({ id: pick[i].id, key: pick[i].o.key, title: pick[i].o.title, category: pick[i].o.category, conf: pick[i].o.conf, cost: pick[i].o.cost || null, om: pick[i].o.om || 0,
+      standalone: pick[i].o.annual, billChange, incremental: inc, cumulative: total, overlap: pick[i].o.annual - inc, demandNotCounted: pick[i].id === "solar" ? notCounted : null, exportCredit: pick[i].id === "solar" ? credit : null,
+      status: [st.baseStatus, st.propStatus], unpriced: st.unpriced || [], incomplete: st.incomplete || [], factor: f,
+      periods: (st.perPeriod || []).map((x) => ({ start: x.start, base: x.base, prop: x.proposed, baseKva: x.baseKva, propKva: x.propKva, baseKwh: x.baseKwh, propKwh: x.propKwh })) });
+    prev = r; prevComp = cm;
+  }
+  const sumStandalone = steps.reduce((a, x) => a + (x.standalone || 0), 0);
+  return { site: sr.site.name, alt, steps, total, sumStandalone, overlap: sumStandalone - total, excluded, interval: !!sd.prof,
+    note: "Each measure is applied to the load and bills left after the measures above it, so overlapping savings are counted once. Solar counts per-kWh charges and export credits only; its modelled demand change is shown, not counted." };
+};
+/** Customer-level comparison the directive asks for (s.11): do nothing, no-cost, best single hardware measure, best financing-supported
+ *  (not built: Phase 3), best combined. Sites are separate meters and bills, so site results add. */
+C.strategies = function (res) {
+  const sites = (res.sites || []).filter((s) => s.opps), stacks = sites.map((s) => { if (!s._stack) Object.defineProperty(s, "_stack", { value: C.stackSite(s), enumerable: false }); return s._stack; });
+  const cost = (xs) => { const known = xs.filter((x) => x.cost > 0).reduce((a, x) => a + x.cost, 0), unk = xs.filter((x) => !(x.cost > 0) && /Equipment|power factor/i.test(x.category || "")).map((x) => x.title);
+    return { known, unknown: unk }; };
+  const worstConf = (xs) => xs.some((x) => x.conf === INV) ? INV : xs.some((x) => x.conf === EST) ? EST : xs.length ? VER : "—";
+  const pb = (annual, c) => c.unknown.length || !(c.known > 0) || !(annual > 0) ? null : c.known / annual;
+  const out = [{ id: "nothing", name: "Do nothing", annual: 0, cost: { known: 0, unknown: [] }, payback: null, conf: "—", included: [], note: `Known electricity charges stay at about ${money(res.summary && res.summary.cost)}/yr${res.summary && !res.summary.complete ? " (incomplete: some charges need an invoice)" : ""}. A valid choice when nothing below has a supported business case.` }];
+  const nc = stacks.flatMap((k) => { const s = (k.steps || []).filter((x) => ["Administrative", "Operational"].includes(x.category)); return s.length ? [{ site: k.site, steps: s, annual: s[s.length - 1].cumulative }] : []; });
+  { const steps = nc.flatMap((x) => x.steps), a = nc.reduce((t, x) => t + x.annual, 0);
+    out.push({ id: "nocost", name: "No-cost and low-cost changes", annual: a, cost: cost(steps), payback: null, conf: worstConf(steps), included: steps.map((x) => x.title), note: steps.length ? "Paperwork and operating changes only, stacked without double counting." : "None found with a quantified value yet." }); }
+  { const hw = sites.flatMap((s) => (s.opps || []).filter((o) => o.equipment && o.conf !== INV && o.annual > 0 && !/_solarclub$|_placement$/.test(o.key)));
+    const withCost = hw.filter((o) => o.cost > 0 && o.payback), b = withCost.sort((a, c) => a.payback - c.payback)[0] || hw.sort((a, c) => c.annual - a.annual)[0];
+    out.push(b ? { id: "hardware", name: "Best single equipment measure", annual: b.annual - (b.om || 0), cost: cost([b]), payback: b.payback || null, conf: b.conf, included: [`${b.site}: ${b.title}`], note: withCost.length ? "Shortest simple payback among equipment measures with a cost." : "No equipment measure has a cost yet; largest annual value shown." }
+      : { id: "hardware", name: "Best single equipment measure", annual: null, cost: { known: 0, unknown: [] }, payback: null, conf: "—", included: [], note: "No equipment measure with a positive quantified value." }); }
+  out.push({ id: "financing", name: "Best financing-supported option", annual: null, cost: null, payback: null, conf: "—", included: [], unavailable: true, note: "Not available yet: the financing and PPA engine is Phase 3, and no lender, lease or PPA product is verified in the analyzer. Nothing is shown rather than an invented rate." });
+  { const steps = stacks.flatMap((k) => k.steps || []), a = stacks.reduce((t, k) => t + (k.total || 0), 0), c = cost(steps);
+    out.push({ id: "combined", name: "Best combined strategy", annual: a, cost: c, payback: pb(a, c), conf: worstConf(steps), included: steps.map((x) => x.title), overlap: stacks.reduce((t, k) => t + (k.overlap || 0), 0),
+      note: "Every positive measure, applied one after another on each site's residual load." + (c.unknown.length ? ` Payback not shown: no cost yet for ${c.unknown.join(", ")}.` : "") }); }
+  return { strategies: out, stacks };
+};
+/* ------------------------------------------------------------------ the plan (step 2 of the v2 rebuild, 2026-12-16)
+ * "We start from your meter data, rank every option by what it returns, and build only what pays."
+ * C.plan turns the engine's opportunities into one ranked plan in three groups, in this order:
+ *   1 free  — fixes that cost nothing: rate class, billing errors, contract terms, when the big loads run
+ *   2 pays  — equipment that pays for itself, ordered by payback
+ *   3 nopay — equipment that doesn't pay, each with a one-line reason
+ * "Nothing needs fixing" is a valid result and is said plainly. The combined bill comes from C.stackSite run on the plan's own
+ * measures only, so nothing is double-counted. Every number carries a label:
+ *   MEASURED   read from a customer or supplier document (HUF, invoice, contract, quote)
+ *   CALCULATED worked out from MEASURED inputs and the verified tariff
+ *   ASSUMED    rests on at least one team default or assumed input (starter solar size, cost curve, market energy price…)
+ * Confidence (High / Medium / Low) starts from the engine's label and drops for every missing input, with the document that
+ * would restore it. The customer view states numbers with their basis; questions, risks and confidence stay internal. */
+const LBL = { M: "MEASURED", C: "CALCULATED", A: "ASSUMED" };
+const worstLbl = (...xs) => xs.includes(LBL.A) ? LBL.A : xs.includes(LBL.C) ? LBL.C : LBL.M;
+C.PLAN_RULES = {
+  paysYears: 10,     // Felix, 2026-12-16: "pays for itself" = payback within 10 years (and within the equipment's life),
+  basis: "after_tax", // measured after the tax credit and CCA where the analyzer models them (solar, 02 Method); simple payback otherwise
+  minAnnual: 100,    // below $100/yr a measure is reported as "nothing worth doing", not as an opportunity
+  life: { solar: C.SOLAR_METHOD.years, chp: C.CHP.life }, // only lives with a team source; others are tested on paysYears alone
+  src: "Plan rules confirmed by Felix 2026-12-16: 10 years, after tax credit and CCA ($100/yr floor is still a proposal)",
+};
+C.PLAN_TOOLS = [
+  [1, "Rates and delivery charges"], [2, "Demand management"], [3, "Power factor / power quality"],
+  [4, "On-site generation"], [5, "Battery storage"], [6, "Operations and monitoring"]];
+C.PLAN_ROUTES = {
+  performance: "Performance-based: no upfront cost, paid from the measured saving",
+  purchase: "Purchase",
+  ppa: "No capital: PPA or shared savings",
+};
+const toolOf = (k) => /_rate_|_contract$|_billing_|_renewal$/.test(k) ? 1 : /_peaks$/.test(k) ? 2 : /_pf(_none)?$/.test(k) ? 3
+  : /_solar|_chp$|_placement$/.test(k) ? 4 : /_battery$/.test(k) ? 5 : /_ops_/.test(k) ? 6 : 0;
+const moneyR = (x) => ok(x) ? `$${Math.round(x).toLocaleString("en-CA")}` : "—";
+const yrs = (x) => ok(x) ? `${x.toFixed(1)} years` : "—";
+const addMonths = (isoD, n) => { const [y, m] = isoD.slice(0, 7).split("-").map(Number), t = y * 12 + m - 1 + n; return `${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, "0")}`; };
+const monthName = (ym) => { const [y, m] = ym.split("-").map(Number); return `${["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][m - 1]} ${y}`; };
+
+/** When the steady-state saving of a demand measure starts in full: the last avoided peak has left the ratchet window. */
+function fullFrom(sr) {
+  const I = sr.S && sr.S.isolated && sr.S.isolated.info; if (!I) return null;
+  const days = [...(I.events || []).flatMap((e) => e.days || [e.day]), ...(I.priorEvents || []).map((e) => e.date)].filter(Boolean).sort();
+  if (!days.length) return null;
+  const last = days[days.length - 1], wsp = sr.hufPeaksApplied && sr.hufPeaksApplied.window === "wsp_month";
+  // WSP practice (Fix 1): a peak counts through the same billing period a year later. Tariff text: 365 days.
+  const ym = wsp ? addMonths(last, 13) : addMonths(last, 13);
+  return { lastPeak: last, month: ym, label: LBL.C, rule: wsp ? "the WSP's own ratchet records: a peak counts until the same billing period one year later" : "the tariff's 365-day ratchet window" };
+}
+
+/** Confidence for one measure: starts at the engine's label, each missing input lowers it and names the document that fixes it. */
+function confidence(o, sr, gaps, extra) {
+  const lv = ["Low", "Medium", "High"]; let c = o.conf === VER ? 2 : o.conf === EST ? 2 : 0; const drops = [];
+  const drop = (to, why, doc) => { drops.push({ why, doc }); c = Math.min(c, to); };
+  const g = (id) => gaps.find((x) => x.id === id && x.status !== "held");
+  if (g("rate")) drop(0, "Rate code not confirmed on an invoice", "A recent invoice showing the rate code");
+  if (o.conf === EST && g("invoice")) drop(1, "Our rebuilt bill is not yet reconciled with an actual invoice", "The last 2–3 invoices, all pages");
+  for (const e of extra || []) drop(e.to, e.why, e.doc);
+  return { level: lv[c], drops };
+}
+
+/* ------------------------------------------------------------------ goals (step 3, 2026-12-16)
+ * A goal never changes which group a measure is in or what it saves: the plan still builds only what pays. It sets the order
+ * inside each group, adds one figure per measure for that goal, and writes the headline for it. Every figure is worked out
+ * from the engine's own bill periods (the stack, so measures add up without double counting) and keeps its label. */
+C.GOALS = {
+  pay: { label: "Pay less for power", figure: "Saving a year", unit: "$/yr" },
+  budget: { label: "Costs we can budget", figure: "Lower highest monthly bill", unit: "$" },
+  nocapital: { label: "Improve the site without capital", figure: "Upfront cost to you", unit: "$" },
+  running: { label: "Keep the operation running", figure: "Change to how the site runs", unit: "" },
+  addload: { label: "Add load without a bigger service", figure: "Peak demand freed", unit: "kVA" },
+  esg: { label: "Hit an emissions / ESG target", figure: "Emissions avoided", unit: "t CO2e/yr" },
+};
+const runsChange = (k) => /_peaks$|_ops_/.test(k);   // measures that change when loads run (the rest change equipment or paperwork)
+/** Per-measure goal figures from bill periods: `cur` = the plan's bills after this measure, `prev` = before it. */
+function goalFigures(it, prev, cur, f, sr) {
+  const mx = (a, k) => a.length ? Math.max(...a.map((x) => x[k] || 0)) : null, sum = (a, k) => a.reduce((t, x) => t + (x[k] || 0), 0);
+  const g = {};
+  if (cur && cur.length) {
+    g.budget = { v: mx(prev, "prop") - mx(cur, "prop"), label: it.values.annual.label || LBL.C };
+    const kv = cur.every((x) => ok(x.propKva)) && prev.every((x) => ok(x.propKva));
+    g.addload = /_solar$/.test(it.key) ? { v: 0, label: LBL.C, note: "not counted: a cloud at the time of the peak removes it" } : kv ? { v: mx(prev, "propKva") - mx(cur, "propKva"), label: LBL.C } : null;
+    g.kwh = runsChange(it.key) && /_peaks$/.test(it.key) ? 0 : (sum(prev, "propKwh") - sum(cur, "propKwh")) * (f || 1); // a prevented spike moves load, it doesn't remove it
+  }
+  if (/_solar$/.test(it.key) && sr.S && sr.S.solar && sr.S.solar.info) g.kwh = sr.S.solar.info.ttmProductionKwh || sr.S.solar.info.productionKwh || g.kwh; // all production displaces grid power
+  const M = C.SOLAR_METHOD;
+  g.esg = ok(g.kwh) ? { v: Math.max(0, g.kwh) / 1000 * M.gridFactor.t_per_mwh, label: LBL.A, note: `${M.gridFactor.t_per_mwh} t/MWh, Alberta grid ${M.gridFactor.year} (${M.source})` } : null;
+  const ppa = (it.routes || []).some((r) => r.id === "ppa"), perf = (it.routes || []).some((r) => r.id === "performance");
+  g.nocapital = perf ? { v: 0, label: LBL.C, how: "no upfront cost" } : ppa ? { v: 0, label: LBL.C, how: "through a PPA or shared savings" } : { v: it.cost && it.cost.v, label: it.cost && it.cost.label, how: "purchase" };
+  g.running = runsChange(it.key) ? { v: 1, text: "Changes when some loads run" } : { v: 0, text: "No change to how the site runs" };
+  g.pay = { v: it.added ? it.added.v : it.values.annual.v, label: it.values.annual.label };
+  return g;
+}
+/** One line for a measure's goal figure, with its label ("" for the default goal). */
+C.goalFigure = function (x, goal) {
+  const g = x.goal && x.goal[goal]; if (!g || goal === "pay") return "";
+  if (goal === "running") return g.text;
+  if (goal === "nocapital") return g.v === 0 ? `$0 [${LBL.C}] upfront (${g.how})` : ok(g.v) ? `${moneyR(g.v)} [${g.label}] upfront (purchase)` : "upfront cost not priced yet (purchase)";
+  if (!ok(g.v)) return "";
+  if (goal === "budget") return `highest monthly bill ${g.v >= 0 ? "down" : "up"} ${moneyR(Math.abs(g.v))} [${g.label}]`;
+  if (goal === "addload") return `${Math.round(g.v)} ${x.goalUnit || "kVA"} of peak freed [${g.label}]${g.note ? ` (${g.note})` : ""}`;
+  if (goal === "esg") return g.v < 0.05 ? "no change in energy use, so no emissions change" : `${g.v.toFixed(1)} t CO2e a year avoided [${g.label}]`;
+  return "";
+};
+/** Orders the plan for a goal and writes its headline. */
+function applyGoal(plan, goal) {
+  const G = C.GOALS[goal] ? goal : "pay", all = [...plan.groups.free, ...plan.groups.pays, ...plan.groups.nopay];
+  const val = (x) => x.goal && x.goal[G] && ok(x.goal[G].v) ? x.goal[G].v : null;
+  const money0 = (x) => (x.added ? x.added.v : x.values.annual.v) || 0;
+  if (G !== "pay") {
+    const key = G === "nocapital" ? (x) => [x.goal.nocapital.how === "no upfront cost" ? 0 : x.goal.nocapital.how === "purchase" ? 2 : 1, -money0(x)] : G === "running" ? (x) => [x.goal.running.v, -money0(x)] : (x) => [-(val(x) || 0), -money0(x)];
+    const cmp = (a, b) => { const A = key(a), B = key(b); return A[0] - B[0] || A[1] - B[1]; };
+    plan.groups.free.sort(cmp); plan.groups.pays.sort(cmp); plan.groups.nopay.sort(cmp);
+  }
+  const inPlan = [...plan.groups.free, ...plan.groups.pays], tot = (k) => inPlan.reduce((a, x) => a + (val(x) && x.goal[k] ? x.goal[k].v : 0), 0);
+  const unit = plan.combined.length && plan.combined.every((c) => c.unit === "kW") ? "kW" : "kVA";
+  const bySite = (k) => plan.combined.map((c) => { const xs = inPlan.filter((x) => x.siteId === c.siteId && val(x) !== null && x.goal[k]);
+    return { site: c.site, c, v: xs.reduce((a, x) => a + x.goal[k].v, 0), label: xs.some((x) => x.goal[k].label === LBL.A) ? LBL.A : LBL.C }; });
+  let text = plan.verdict.text, needs = [];
+  const n = inPlan.length;
+  if (plan.verdict.kind === "plan") {
+    if (G === "budget") { const per = bySite("budget").filter((r) => r.v > 0.5);
+      text = `For bills you can budget: the plan lowers the highest monthly bill${per.length > 1 ? "s" : ""} ${per.map((r) => `${per.length > 1 ? `at ${r.site} ` : ""}by about ${moneyR(r.v)} [${r.label}]${r.c && r.c.highest ? ` (from ${moneyR(r.c.highest)} [${LBL.C}])` : ""}`).join(", ")}, and saves ${moneyR(plan.total.saving)} [${plan.total.label}] a year.`;
+      needs = ["the retail contract (fixed price and end date), to lock in the energy part of the bill"]; }
+    if (G === "nocapital") { const perf = inPlan.filter((x) => x.goal.nocapital.how === "no upfront cost"), ppa = inPlan.filter((x) => x.goal.nocapital.how === "through a PPA or shared savings");
+      const v = perf.reduce((a, x) => a + money0(x), 0), lab = perf.some((x) => x.values.annual.label === LBL.A) ? LBL.A : LBL.C;
+      text = (perf.length ? `${moneyR(v)} [${lab}] a year of savings needs no capital: ${perf.length === 1 ? "one change" : `${perf.length} changes`} to paperwork or operations, before any performance fee.` : "None of the savings comes without equipment.")
+        + (ppa.length ? ` ${ppa.length === 1 ? "The equipment in group 2 can" : `The ${ppa.length} equipment measures in group 2 can`} also be installed with no capital through a PPA or shared savings; you then share ${ppa.length === 1 ? "its" : "their"} saving with the owner.` : ""); }
+    if (G === "running") { const ch = inPlan.filter((x) => x.goal.running.v === 1).length;
+      text = `${n - ch} of the ${n} measures ${n - ch === 1 ? "doesn't" : "don't"} change how the site runs${ch ? `; ${ch} change${ch > 1 ? "" : "s"} when some loads run and ${ch > 1 ? "are" : "is"} agreed with your operations team first` : ""}. Together they save ${moneyR(plan.total.saving)} [${plan.total.label}] a year.`;
+      needs = ["a list of critical loads and recent outages, to size backup power"]; }
+    if (G === "addload") { const per = bySite("addload").filter((r) => r.v >= 0.5);
+      text = per.length ? `The plan lowers the year's highest demand ${per.map((r) => { const u = r.c && r.c.unit === "kW" ? "kW" : "kVA";
+        return `${per.length > 1 ? `at ${r.site} ` : ""}by about ${Math.round(r.v)} ${u} [${LBL.C}]${r.c && ok(r.c.peakBase) ? ` (from ${Math.round(r.c.peakBase)} ${u} [${LBL.M}])` : ""}`; }).join(", ")}, room for new load on the existing service, and saves ${moneyR(plan.total.saving)} [${plan.total.label}] a year.`
+        : `The plan doesn't lower peak demand, so it doesn't make room for new load; it saves ${moneyR(plan.total.saving)} [${plan.total.label}] a year.`;
+      needs = ["the service size (main breaker or transformer rating, or the single-line diagram), to say how much load can be added", "the new load you plan to add (kW and when it runs)"]; }
+    if (G === "esg") { const t = tot("esg"), more = plan.groups.nopay.reduce((a, x) => a + (val(x) || 0), 0);
+      text = t < 0.05 ? `The measures in this plan don't change how much energy the site uses, so they don't lower emissions; they save ${moneyR(plan.total.saving)} [${plan.total.label}] a year.${more > 0.05 ? ` The equipment that doesn't pay would avoid about ${more.toFixed(1)} t CO2e [${LBL.A}] a year.` : ""}` : `The plan avoids about ${t.toFixed(1)} t CO2e [${LBL.A}] a year and saves ${moneyR(plan.total.saving)} [${plan.total.label}] a year.${more > 0.05 ? ` The equipment that doesn't pay would avoid about ${more.toFixed(1)} t [${LBL.A}] more.` : ""}`;
+      needs = ["your emissions target and reporting year"]; }
+  }
+  for (const x of all) { const c = plan.combined.find((c) => c.siteId === x.siteId); x.goalUnit = c && c.unit === "kW" ? "kW" : "kVA"; }
+  plan.goal = { key: G, ...C.GOALS[G], text, needs, unit: G === "addload" ? unit : C.GOALS[G].unit };
+  return plan;
+}
+/** Places one equipment measure on its value: the standalone value first, then what it adds inside the plan. */
+function judge(it, value, R) {
+  const J = it._j, T = (v, l) => `${moneyR(v)}${l ? ` [${l}]` : ""}`, lim = J.life ? Math.min(R.paysYears, J.life) : R.paysYears;
+  it.quoteNeeded = false; it.payback = null; it.cost = { v: J.costV, label: J.costLbl };
+  if (!(value > 0)) { it.group = "nopay"; it.reason = it.added ? "Adds nothing once the measures above it are in place." : "Costs more to run than it saves."; return; }
+  if (value < R.minAnnual) { it.group = "nopay"; it.reason = `Saves only ${T(value, J.annualLbl)} a year${it.added ? " once the measures above it are in place" : ""}.`; return; }
+  if (J.costV === null) { // no price yet: state the most it can cost and still pay
+    const be = value * lim;
+    it.group = "pays"; it.quoteNeeded = true; it.cost = { v: null, label: null, breakEven: be, breakEvenLabel: J.annualLbl, perKvar: J.kvar ? be / J.kvar : null };
+    it.confidence = confidence(J.o, J.sr, J.gaps, [...J.extra, { to: 1, why: "No installed price yet", doc: "A supplier quote" }]);
+    it.reason = `Pays back within ${lim} years at any installed price under ${T(be, J.annualLbl)}${J.kvar ? ` (about $${Math.round(be / J.kvar)}/kVAR [${J.annualLbl}] for ${Math.round(J.kvar)} kVAR)` : ""}.`; return; }
+  const simple = J.costV / value, pbLbl = worstLbl(J.annualLbl, J.costLbl);
+  // Payback after the tax credit and CCA (Felix, 2026-12-16) where the analyzer has a tax model for the equipment: solar, under
+  // 02 Method and defaults. An owner that can't use them (non-profit, municipality) is judged on simple payback.
+  let pb = simple, basis = "simple", note = "";
+  if (J.tax && J.tax.eligible !== "no" && R.basis === "after_tax") {
+    const fin = C.solarFinance({ annual1: value, capex: J.costV, om: 0, ...C.solarFinanceOpts(J.so || {}) });
+    if (ok(fin.effPayback)) { pb = fin.effPayback; basis = "after_tax"; }
+    else { pb = Infinity; basis = "after_tax"; }
+    if (J.tax.eligible === "unknown" && !it.confidence.drops.some((d) => /tax status/.test(d.why))) {
+      it.confidence = confidence(J.o, J.sr, J.gaps, [...J.extra, { to: 1, why: "Owner's tax status not confirmed (the tax credit and CCA need a taxable Canadian corporation)", doc: "The owner's tax status, confirmed by their tax advisor" }]); }
+  } else if (R.basis === "after_tax") note = J.tax ? "the owner can't use the tax credit or CCA" : "tax effects not modelled for this equipment";
+  it.payback = { v: isFinite(pb) ? pb : null, label: basis === "after_tax" ? LBL.A : pbLbl, basis, simple: { v: simple, label: pbLbl }, note };
+  const pbTxt = isFinite(pb) ? yrs(pb) : `more than ${C.SOLAR_METHOD.years} years`;
+  const how = basis === "after_tax" ? " after the tax credit and CCA" : "";
+  if (isFinite(pb) && pb <= lim) { it.group = "pays"; it.reason = ""; return; }
+  it.group = "nopay";
+  it.reason = `${T(value, J.annualLbl)} a year${it.added ? " added after the measures above it" : ""} against ${T(J.costV, J.costLbl)} installed: ${pbTxt} to pay back${how} [${it.payback.label}]${basis === "after_tax" ? ` (${yrs(simple)} before them)` : ""}${J.life && pb > J.life ? `, longer than its ${J.life}-year life` : ""}.`;
+}
+/** The plan for one analysis result. cfg: { rules } to try other thresholds. */
+C.plan = function (res, project, cfg = {}) {
+  const R = { ...C.PLAN_RULES, ...(cfg.rules || {}) }, prof = C.profileOf(project);
+  const sites = (res.sites || []).filter((s) => s.opps || s.baseFwd);
+  const items = [], open = [], alternatives = [], coverage = [], combined = [];
+  for (const sr of sites) {
+    const site = sr.site, opps = sr.opps || [], gaps = C.dataGaps(sr, project), so = (sr._opts || {}).solar || {};
+    const ci = site.contractInfo || {}, has = (re) => opps.find((o) => re.test(o.key));
+    const retailPriced = ok(site.retailRate) || !!(site._d && ok(site._d.retailRate)), retailAssumed = !ok(site.retailRate);
+    const base = { site: site.name, siteId: site.id };
+    const ctitle = (o) => /_rate_/.test(o.key) ? `Move to rate ${o.key.split("_rate_")[1]}` : /_peaks$/.test(o.key) ? "Prevent short demand spikes" : /_pf$/.test(o.key) ? "Power factor correction"
+      : /_solar$/.test(o.key) ? `Rooftop solar, about ${Math.round(so.kwp)} kW` : /_battery$/.test(o.key) ? "Battery storage" : o.title;
+    const add = (o, x) => items.push({ ...base, key: o.key, tool: toolOf(o.key), title: o.title, ctitle: ctitle(o), category: o.category, engineConf: o.conf, ...x });
+    // ---- tool 1 rates: one rate class (the engine's chosen alternative); the others are alternatives considered
+    const rates = opps.filter((o) => /_rate_/.test(o.key));
+    const chosen = rates.find((o) => o.combine && o.combine.rate) || null;
+    for (const o of rates) if (o !== chosen) alternatives.push({ ...base, key: o.key, title: o.title, annual: o.annual, conf: o.conf, why: o.conf === INV ? "needs investigation first" : "a better alternative was chosen" });
+    // ---- each opportunity
+    for (const o of opps) {
+      const k = o.key; if (/_pf_none$|_placement$|_solarclub$|_solar_screen$|_huf_demand$/.test(k)) continue;
+      if (/_rate_/.test(k) && o !== chosen) continue;
+      const tool = toolOf(k), eq = !!o.equipment, net = ok(o.annual) ? o.annual - (o.om || 0) : null;
+      if (o.conf === INV || !ok(net)) { // not placed until the missing input arrives (internal only)
+        open.push({ ...base, key: k, tool, title: o.title, value: ok(net) && net > 0 ? net : null, why: o.why || "", need: (o.info || []).join("; "), next: o.next || "" }); continue; }
+      if (/_solar$/.test(k) && !retailPriced) { open.push({ ...base, key: k, tool, title: o.title, value: null, why: "Solar is valued on delivery charges only: the retail energy it replaces is not priced, so it can't be judged yet.",
+        need: "the retail energy price (retail contract or a recent invoice)", next: "Get the energy price, then re-run." }); continue; }
+      const extra = [], sizeAssumed = /_solar$/.test(k) && (so.auto || so.basis === "quick"), costAssumed = /_solar$/.test(k) ? !!(so.auto || so.capexAuto) : eq;
+      if (sizeAssumed) extra.push({ to: 0, why: "System size and production are a starter assumption, not a design", doc: "Roof review and a solar design (Aurora)" });
+      if (/_solar$/.test(k) && retailAssumed) extra.push({ to: 1, why: "Retail energy price not on file", doc: "The retail contract or a recent invoice" });
+      if (o.dependsOn) extra.push({ to: 1, why: "Depends on another measure: " + ((opps.find((x) => x.key === o.dependsOn) || {}).title || o.dependsOn), doc: "Agreement on that measure" });
+      const annualLbl = sizeAssumed || (/_solar$/.test(k) && retailAssumed) || /_chp$/.test(k) ? LBL.A : LBL.C;
+      const cf = confidence(o, sr, gaps, extra);
+      const vals = { annual: { v: net, label: annualLbl, basis: o.rule || "" }, year1: ok(o.year1) && Math.abs(o.year1 - o.annual) > 1 ? { v: o.year1 - (o.om || 0), label: annualLbl } : null };
+      if (!eq) {
+        if (!(net >= R.minAnnual)) { coverage.push({ ...base, tool, status: "checked", text: `${o.title}: under ${moneyR(R.minAnnual)}/yr, not worth acting on.` }); continue; }
+        const ff = tool === 2 && vals.year1 ? fullFrom(sr) : null;
+        add(o, { group: "free", values: vals, cost: { v: 0, label: LBL.C, note: "No equipment" }, payback: null, fullFrom: ff, confidence: cf,
+          routes: [{ id: "performance", fit: "best", detail: "Paperwork or operating change; can be offered with no upfront cost and paid from the saving." }],
+          what: tool === 1 ? `Change the rate class (${(chosen && chosen.combine.rate) || ""}) with ${C.shortName ? C.shortName(site.wsp) : site.wsp}` : tool === 2 ? "Keep the short spikes from happening: stagger or schedule the loads that cause them" : o.title,
+          partner: o.approvals || "", watch: [...(o.watch || []), ...(o.dependsOn ? [`Needs: ${(opps.find((x) => x.key === o.dependsOn) || {}).title}`] : [])], risk: o.risk || "", notes: o.notes || [], next: o.next || "" });
+        continue;
+      }
+      // equipment
+      const life = /_solar$/.test(k) ? R.life.solar : /_chp$/.test(k) ? R.life.chp : (o.life || null);
+      const costV = ok(o.cost) && o.cost > 0 ? o.cost : null;
+      const costLbl = costV === null ? null : costAssumed ? LBL.A : LBL.M;
+      const tax = /_solar$/.test(k) && o.finance ? { eff: o.finance.effPayback, credit: o.finance.credit, label: LBL.A,
+        eligible: prof.taxStatus === "taxable_corp" ? "yes" : ["nonprofit", "municipal"].includes(prof.taxStatus) ? "no" : "unknown" } : null;
+      const routes = [];
+      if (/_solar$/.test(k)) {
+        const sc = has(/_solarclub$/), pl = has(/_placement$/), prodKwh = sr.S && sr.S.solar && sr.S.solar.info ? (sr.S.solar.info.ttmProductionKwh || sr.S.solar.info.productionKwh) : null;
+        const M = C.SOLAR_METHOD, carbon = prodKwh ? prodKwh / 1000 * M.gridFactor.t_per_mwh * M.carbonPrice : null;
+        const exitFee = ok(ci.exit_fee) ? +ci.exit_fee : null;
+        routes.push({ id: "purchase", fit: "available", detail: "Customer owns the system.",
+          incentives: [
+            tax && { name: "Clean Technology Investment Tax Credit", v: tax.credit, label: LBL.A, applies: tax.eligible, note: `${Math.round(M.itcRate * 100)}% of the solar cost for a taxable Canadian corporation` },
+            tax && { name: "Capital cost allowance (Class 43.1)", v: null, label: LBL.A, applies: tax.eligible, note: `effective payback with the credit and CCA: ${yrs(tax.eff)}` },
+            carbon && { name: "Carbon credits", v: carbon, label: LBL.A, applies: "unknown", note: `${Math.round(prodKwh).toLocaleString()} kWh × ${M.gridFactor.t_per_mwh} t/MWh × $${M.carbonPrice}/t per year, before the aggregator's commission (${M.source})` },
+            sc && { name: "Solar Club HI/LO retail rates", v: sc.conf !== INV ? sc.annual : null, label: LBL.A, applies: sc.conf !== INV ? "yes" : "unknown", note: "means changing retailer",
+              exitCost: { v: exitFee, label: exitFee === null ? null : LBL.M, note: exitFee === null ? "Early termination fee of the current retail contract: amount not on file" : "Early termination fee from the retail contract" } },
+          ].filter(Boolean) });
+        routes.push({ id: "ppa", fit: pl ? "modelled" : "available", detail: pl ? pl.title : "A partner owns and maintains the system; the customer pays nothing upfront. Terms not modelled for this site.",
+          v: pl && pl.conf !== INV ? pl.annual : null, label: pl ? LBL.A : null });
+      } else routes.push({ id: "purchase", fit: "available", detail: "Customer owns the equipment." }, { id: "ppa", fit: "available", detail: "Can be included in a shared-savings or placement agreement; terms not modelled." });
+      const what = /_solar$/.test(k) ? `Rooftop solar, about ${so.kwp} kW DC${sizeAssumed ? " (starter size)" : ""}` : /_pf$/.test(k) ? (sr.S && sr.S.pf && sr.S.pf[1] && sr.S.pf[1].info.maxKvar ? `Capacitor bank, about ${Math.round(sr.S.pf[1].info.maxKvar)} kVAR, to raise power factor to 0.95` : "Capacitor bank to raise power factor to 0.95 (size from interval data or a site survey)") : o.title;
+      const common = { values: vals, what, life, confidence: cf, routes, partner: o.approvals || "", watch: o.watch || [], risk: o.risk || "", notes: o.notes || [], next: o.next || "", info: o.info || [] };
+      const kvar = /_pf$/.test(k) && sr.S && sr.S.pf && sr.S.pf[1] ? sr.S.pf[1].info.maxKvar : null;
+      const it = { ...common, cost: { v: costV, label: costLbl }, payback: null };
+      add(o, it); const last = items[items.length - 1];
+      Object.defineProperty(last, "_j", { value: { costV, costLbl, annualLbl, life, tax, kvar, o, sr, gaps, extra, so }, enumerable: false });
+      judge(last, net, R);
+    }
+    // ---- retail contract terms (tool 1): a fixed price that ends within 12 months is a no-cost action, not priced
+    if (ci.term_end) { const d = Date.parse(ci.term_end), now = cfg.today ? Date.parse(cfg.today) : Date.now();
+      if (!isNaN(d) && d - now < 366 * 86400000) items.push({ ...base, key: `${site.id}_renewal`, tool: 1, group: "free", title: `Retail contract renewal before ${ci.term_end}`, category: "Administrative",
+        values: { annual: { v: null, label: null, basis: "Depends on the offers received" } }, cost: { v: 0, label: LBL.C }, payback: null, notPriced: true,
+        what: "Compare renewal offers before the fixed price ends", confidence: { level: "Medium", drops: [{ why: "No renewal offers yet", doc: "Retailer renewal offers" }] },
+        routes: [{ id: "performance", fit: "best", detail: "Procurement service." }], partner: "", watch: ["Notice period in the current contract"], risk: "", notes: [], next: "Request renewal offers." }); }
+    // ---- battery vs scheduling (tool 5) when no battery is configured
+    if (!has(/_battery$/)) {
+      const pk = items.find((x) => x.siteId === site.id && x.tool === 2 && x.group === "free");
+      if (pk) items.push({ ...base, key: `${site.id}_battery_vs_schedule`, tool: 5, group: "nopay", title: "Battery for peak shaving", category: "Equipment", values: { annual: { v: null, label: null } },
+        cost: { v: null, label: null }, payback: null, what: "Battery storage", reason: "Not needed: scheduling the loads that cause the spikes removes the same peaks for free.", confidence: { level: "High", drops: [] }, routes: [], watch: [], risk: "", notes: [], next: "" });
+      else coverage.push({ ...base, tool: 5, status: "open", text: sr.S && sr.S.screen ? `Battery not sized: shaving ${sr.S.screen.map((x) => `${x.reduction} ${sr.unit || "kW"} needs about ${Math.round(x.energy)} kWh on the worst day`).join("; ")}. A battery price is needed to test it.` : "Battery not evaluated: needs interval data and a battery price." });
+    }
+    // ---- combined bill: the stack, restricted to this plan's free and pays measures. Equipment is then judged on what it adds
+    // inside the plan; anything that stops paying leaves and the stack is run again (at most three rounds).
+    const mine = () => items.filter((x) => x.siteId === site.id);
+    let view, stk, first = null;
+    for (let round = 0; round < 3; round++) {
+      const inPlan = new Set(mine().filter((x) => ["free", "pays"].includes(x.group)).map((x) => x.key));
+      view = Object.create(sr); view.opps = opps.filter((o) => inPlan.has(o.key));
+      stk = sr.baseFwd ? C.stackSite(view) : { steps: [], total: 0, error: "Bills could not be calculated for this site." };
+      // The rate change is kept only if it adds to the combination: another measure can make the current class the cheaper one.
+      const rateItem = mine().find((x) => /_rate_/.test(x.key) && x.group === "free");
+      if (round === 0 && rateItem && sr.baseFwd && view.opps.length > 1) {
+        const v2 = Object.create(sr); v2.opps = view.opps.filter((o) => o.key !== rateItem.key); const s2 = C.stackSite(v2);
+        if (s2.total >= stk.total) { items.splice(items.indexOf(rateItem), 1); view = v2;
+          alternatives.push({ ...base, key: rateItem.key, title: rateItem.title, annual: rateItem.values.annual.v, why: `With the other measures in place the current class is as cheap or cheaper (combined ${moneyR(s2.total)} without the change, ${moneyR(stk.total)} with it)` });
+          stk = s2; } }
+      first = sr.baseFwd && stk.steps.some((x) => x.id === "peaks") ? C.stackSite(view, { firstYear: true }) : null;
+      // what each plan measure adds on top of the ones before it (lines then add up to the combined saving)
+      for (const x of mine()) delete x.added;
+      for (const st of stk.steps) { const it = items.find((x) => x.key === st.key); if (!it) continue; const f = first && first.steps.find((y) => y.key === st.key);
+        it.added = { v: st.incremental, label: it.values.annual.label, order: stk.steps.indexOf(st), firstYear: f && Math.abs(f.incremental - st.incremental) > 1 ? f.incremental : null }; }
+      let moved = false;
+      for (const it of mine().filter((x) => x.group === "pays" && x._j && x.added)) { judge(it, it.added.v, R); if (it.group !== "pays") moved = true; }
+      if (!moved) break;
+    }
+    // goal figures: stacked measures from the stack's bill periods (so they add up), the rest from their own scenario
+    { const sp = stk.steps || [], basePer = sp.length ? sp[0].periods.map((x) => ({ prop: x.base, propKva: x.baseKva, propKwh: x.baseKwh })) : null;
+      for (const it of mine()) { const i = sp.findIndex((x) => x.key === it.key), o = opps.find((x) => x.key === it.key);
+        if (i >= 0) it.goal = goalFigures(it, i ? sp[i - 1].periods : basePer, sp[i].periods, sp[i].factor, sr);
+        else { const pp = o && o.calc && o.calc.perPeriod; it.goal = goalFigures(it, pp ? pp.map((x) => ({ prop: x.base, propKva: x.baseKva, propKwh: x.baseKwh })) : [], pp ? pp.map((x) => ({ prop: x.proposed, propKva: x.propKva, propKwh: x.propKwh })) : null, o && o.calc ? o.calc.factor : 1, sr); } } }
+    const sp0 = stk.steps && stk.steps.length ? stk.steps : null, pk = (a, k) => a.every((x) => ok(x[k])) ? Math.max(...a.map((x) => x[k])) : null;
+    const highest = sp0 ? Math.max(...sp0[0].periods.map((x) => x.base || 0)) : null;
+    const peakBase = sp0 ? pk(sp0[0].periods, "baseKva") : null, peakAfter = sp0 ? pk(sp0[sp0.length - 1].periods, "propKva") : null;
+    const baseBill = sr.baseFwd ? sr.baseFwd.total * (sr.info && sr.info.factor ? sr.info.factor : 1) : null;
+    combined.push({ ...base, unit: sr.unit || null, highest, peakBase, peakAfter, base: baseBill, baseLabel: LBL.C, saving: stk.total || 0, after: ok(baseBill) ? baseBill - (stk.total || 0) : null, label: stk.steps.some((x) => (items.find((i) => i.key === x.key) || { values: { annual: {} } }).values.annual.label === LBL.A) ? LBL.A : LBL.C,
+      firstYear: first && Math.abs(first.total - stk.total) > 1 ? first.total : null, steps: stk.steps, overlap: stk.overlap || 0, sumStandalone: stk.sumStandalone || 0, error: stk.error || null, complete: !(sr.baseFwd && sr.baseFwd.status === "UNPRICED") });
+    // ---- six-tool coverage for this site
+    const got = (t) => items.filter((x) => x.siteId === site.id && x.tool === t);
+    const say = (t, txt, status = "checked") => coverage.push({ ...base, tool: t, status, text: txt });
+    if (!got(1).length) say(1, rates.length ? "Rate class: the alternatives need more information first." : sr.engine ? "Rate class: no cheaper class that the site qualifies for was found." : "Rates not checked: no verified tariff for this WSP.", rates.length ? "open" : "checked");
+    if (!got(2).length && !open.some((x) => x.siteId === site.id && x.tool === 2)) say(2, sr.S && sr.S.isolated ? "Demand: no avoidable short spikes found; monthly peaks are part of normal operation." : "Demand: needs interval data to look for avoidable peaks.", sr.S && sr.S.isolated ? "checked" : "open");
+    if (!got(3).length) { const pn = has(/_pf_none$/); say(3, pn ? pn.title + "." : sr.pf && sr.pf.energyPf ? `Power factor ${sr.pf.energyPf.toFixed(2)}: correction would save nothing worth doing.` : "Power factor: not measurable from this data.", pn || (sr.pf && sr.pf.energyPf) ? "checked" : "open"); }
+    say(4, "Carport, ground-mount and geothermal are not screened yet; CHP needs gas bills.", "open");
+    say(6, "Import/export monitoring, maintenance and EV charging on load management are not evaluated yet.", "open");
+  }
+  const by = (g) => items.filter((x) => x.group === g);
+  const ord = (x) => x.added ? x.added.order : 99;
+  const free = by("free").sort((a, b) => a.site === b.site ? ord(a) - ord(b) || (b.values.annual.v || 0) - (a.values.annual.v || 0) : 0);
+  const pays = by("pays").sort((a, b) => (a.payback ? a.payback.v : 1e9) - (b.payback ? b.payback.v : 1e9) || (b.values.annual.v || 0) - (a.values.annual.v || 0));
+  const nopay = by("nopay");
+  const totalSaving = combined.reduce((a, c) => a + (c.saving || 0), 0), totalBase = combined.reduce((a, c) => a + (c.base || 0), 0);
+  const knownCost = pays.filter((x) => x.cost.v > 0).reduce((a, x) => a + x.cost.v, 0);
+  const nothing = !free.some((x) => !x.notPriced) && !pays.length;
+  let level = [...free, ...pays].reduce((a, x) => Math.min(a, ["Low", "Medium", "High"].indexOf(x.confidence.level)), 2);
+  const docs = [...new Set([...free, ...pays].flatMap((x) => x.confidence.drops.map((d) => d.doc)))];
+  // which of the core checks (rates, demand, power factor) actually ran on every site; a verdict names only those
+  const CORE = [[1, "the rate class"], [2, "the demand pattern"], [3, "the power factor"]];
+  const ran = (t) => sites.every((sr) => items.some((x) => x.siteId === sr.site.id && x.tool === t) || alternatives.some((x) => x.siteId === sr.site.id && toolOf(x.key) === t)
+    || coverage.some((x) => x.siteId === sr.site.id && x.tool === t && x.status === "checked"));
+  const done = CORE.filter(([t]) => ran(t)).map(([, n]) => n), notDone = CORE.filter(([t]) => !ran(t)).map(([, n]) => n);
+  const list = (xs) => xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1];
+  const nextDocs = [...new Set(open.map((x) => x.need).filter(Boolean).concat(notDone.length ? ["15-minute interval data (the Historical Usage File with interval readings)"] : []))];
+  const verdict = !sites.length || !combined.some((c) => ok(c.base)) ? { kind: "nodata", text: "Not enough data to tell yet: the bills could not be rebuilt." }
+    : nothing ? { kind: "nothing", complete: !notDone.length,
+      text: `Nothing needs fixing${notDone.length ? " in what the data lets us check" : ""}. We checked ${list(done) || "the bills"} and found nothing that would lower the bill enough to be worth doing.`
+        + (nopay.length ? " The equipment we looked at does not pay for itself at this site." : "") + (notDone.length ? ` Checking ${list(notDone)} needs 15-minute interval data.` : "") }
+    : { kind: "plan", text: `${free.filter((x) => !x.notPriced).length ? `${free.filter((x) => !x.notPriced).length} no-cost change${free.filter((x) => !x.notPriced).length > 1 ? "s" : ""}` : ""}${free.filter((x) => !x.notPriced).length && pays.length ? " and " : ""}${pays.length ? `${pays.length} equipment measure${pays.length > 1 ? "s" : ""} that pay${pays.length > 1 ? "" : "s"} for ${pays.length > 1 ? "themselves" : "itself"}` : ""} would lower the electricity bill by about ${moneyR(totalSaving)} [${combined.some((c) => c.label === LBL.A) ? LBL.A : LBL.C}] a year.` };
+  if (verdict.kind === "plan" && !sites.every((sr) => ok(sr.site.retailRate))) verdict.text = verdict.text.replace("the electricity bill", "delivery charges");
+  const fy = combined.some((c) => ok(c.firstYear)) ? combined.reduce((a, c) => a + (ok(c.firstYear) ? c.firstYear : c.saving || 0), 0) : null;
+  // a plan built with core checks missing can't be more than Low: the missing checks are where savings would be found
+  if (notDone.length) { level = 0; docs.unshift("15-minute interval data (for " + list(notDone) + ")"); }
+  const energyIn = sites.every((sr) => ok(sr.site.retailRate));
+  return applyGoal({ scope: energyIn ? "full" : "delivery", rules: R, verdict, groups: { free, pays, nopay }, combined, total: { base: totalBase, saving: totalSaving, firstYear: fy, after: totalBase - totalSaving, knownCost, label: combined.some((c) => c.label === LBL.A) ? LBL.A : LBL.C },
+    confidence: { level: ["Low", "Medium", "High"][level], docs, coreMissing: notDone }, next: nextDocs, open, alternatives, coverage, labels: LBL, routes: C.PLAN_ROUTES, tools: C.PLAN_TOOLS }, cfg.goal || prof.goal || "pay");
+};
+
+C.planMonth = (ym) => monthName(ym);
+/** Six-tool coverage rows for one tool: each measure placed and each check, with identical lines merged across sites. */
+C.planCoverage = function (plan, t) {
+  const rows = [], put = (site, text) => { const r = rows.find((x) => x.text === text); if (r) r.sites.push(site); else rows.push({ sites: [site], text }); };
+  for (const x of [...plan.groups.free, ...plan.groups.pays, ...plan.groups.nopay].filter((x) => x.tool === t)) put(x.site, `${x.title} → group ${{ free: 1, pays: 2, nopay: 3 }[x.group]}`);
+  for (const x of plan.open.filter((x) => x.tool === t)) put(x.site, `OPEN: ${x.title} (needs ${x.need || "investigation"})`);
+  for (const x of plan.alternatives.filter((x) => toolOf(x.key) === t)) put(x.site, `Considered: ${x.title} (${x.why})`);
+  for (const x of plan.coverage.filter((x) => x.tool === t)) put(x.site, (x.status === "open" ? "OPEN: " : "") + x.text);
+  return rows;
+};
+/** Plain-text views of a plan. "customer": numbers with their basis, no open questions, risks or confidence notes.
+ *  "internal": everything, including what would raise confidence and what partners must confirm. */
+C.planText = function (plan, view = "customer") {
+  const I = view === "internal", L = [], tag = (l) => l ? ` [${l}]` : "", T = (x) => I ? x.title : x.ctitle || x.title;
+  const lc = (t) => /^[A-Z][a-z]/.test(t) ? t[0].toLowerCase() + t.slice(1) : t;
+  const list2 = (xs) => (xs = xs.map(lc), xs.length < 2) ? xs.join("") : xs.length < 2 ? xs.join("") : xs.slice(0, -1).join("; ") + "; and " + xs[xs.length - 1];
+  const amt = (x) => x && ok(x.v) ? moneyR(x.v) + tag(x.label) : "";
+  const G = plan.goal ? plan.goal.key : "pay", gf = (x) => { const t = C.goalFigure(x, G); return t ? `      For your goal: ${t}.` : null; };
+  if (G !== "pay") L.push(`Your goal: ${plan.goal.label}.`);
+  L.push(G !== "pay" ? plan.goal.text : plan.verdict.text, "");
+  const route = (x) => (x.routes || []).map((r) => C.PLAN_ROUTES[r.id].split(":")[0]).join(" / ");
+  const sec = (n, title, xs, line) => { L.push(`${n}. ${title}`); if (!xs.length) L.push("   None."); xs.forEach((x, i) => L.push(...line(x, i))); L.push(""); };
+  sec(1, "Changes that cost nothing", plan.groups.free, (x, i) => [
+    `   ${i + 1}. ${T(x)} (${x.site})${x.notPriced ? ": not priced until offers are in" : `: ${amt(x.added || x.values.annual)} a year`}${x.added ? (ok(x.added.firstYear) ? `, ${moneyR(x.added.firstYear)}${tag(x.added.label)} in the first year` : "") : x.values.year1 ? `, ${amt(x.values.year1)} in the first year` : ""}`,
+    ...(I && x.added && Math.abs(x.added.v - x.values.annual.v) > 1 ? [`      On its own ${amt(x.values.annual)} a year; ${moneyR(x.added.v)} added in this plan after the measures above it.`] : []),
+    `      What: ${x.what}. How it's paid: ${route(x)}.`, ...[gf(x)].filter(Boolean),
+    ...(x.fullFrom ? [`      Full saving from the ${monthName(x.fullFrom.month)} bill [${x.fullFrom.label}].`] : []),
+    ...(I ? [`      Confidence ${x.confidence.level}${x.confidence.drops.length ? ": " + x.confidence.drops.map((d) => `${d.why} (needs: ${d.doc})`).join("; ") : ""}`,
+      ...(x.watch.length ? [`      Watch: ${x.watch.join(" | ")}`] : []), ...(x.risk ? [`      Risk: ${x.risk}`] : []), ...(x.partner ? [`      Partner / approvals: ${x.partner}`] : [])] : [])]);
+  sec(2, "Equipment that pays for itself", plan.groups.pays, (x, i) => [
+    `   ${i + 1}. ${T(x)} (${x.site}): ${amt(x.added || x.values.annual)} a year, ${x.quoteNeeded ? x.reason : `${amt(x.cost)} installed, ${yrs(x.payback.v)} payback${x.payback.basis === "after_tax" ? " after the tax credit and CCA" : ""}${tag(x.payback.label)}`}`,
+    `      What: ${x.what}. How it's paid: ${route(x)}.`, ...[gf(x)].filter(Boolean),
+    ...(I ? [`      Confidence ${x.confidence.level}${x.confidence.drops.length ? ": " + x.confidence.drops.map((d) => `${d.why} (needs: ${d.doc})`).join("; ") : ""}`, ...(x.info && x.info.length ? [`      Before quoting: ${x.info.join("; ")}`] : []), ...(x.partner ? [`      Approvals: ${x.partner}`] : []), ...(x.risk ? [`      Risk: ${x.risk}`] : [])] : [])]);
+  sec(3, "Equipment that doesn't pay", plan.groups.nopay, (x, i) => [`   ${i + 1}. ${T(x)} (${x.site}): ${x.reason}`, ...(G === "esg" ? [gf(x)].filter(Boolean) : []),
+    ...(I && x.routes && x.routes[0] && x.routes[0].incentives ? x.routes[0].incentives.map((r) => `      ${r.name}: ${r.v ? moneyR(r.v) + tag(r.label) : "—"} (applies: ${r.applies}; ${r.note})${r.exitCost ? `; exit cost ${r.exitCost.v !== null ? moneyR(r.exitCost.v) + tag(r.exitCost.label) : "not on file"}` : ""}`) : [])]);
+  const what = plan.scope === "full" ? "Your electricity bill" : "Your delivery charges (the wire owner's part of the bill; retail energy is not included here)";
+  if (plan.total.saving > 0) L.push(`${what}: ${moneyR(plan.total.base)}${tag(LBL.C)} a year today; ${moneyR(plan.total.after)}${tag(plan.total.label)} with groups 1 and 2, a saving of ${moneyR(plan.total.saving)}${tag(plan.total.label)} a year${ok(plan.total.firstYear) ? ` (${moneyR(plan.total.firstYear)}${tag(plan.total.label)} in the first year, while earlier peaks still count in the demand ratchet)` : ""}. Each measure is counted on what the ones before it leave, so nothing is counted twice.`);
+  else L.push(`${what}: ${moneyR(plan.total.base)}${tag(LBL.C)} a year.`);
+  const nx = [...(plan.next || []), ...((plan.goal && plan.goal.needs) || [])];
+  if (nx.length) L.push("", `Next step: please send ${list2(nx)}.`);
+  if (I) {
+    L.push("", `Plan confidence: ${plan.confidence.level}.${plan.confidence.docs.length ? " Raised by: " + plan.confidence.docs.join("; ") + "." : ""}`);
+    plan.combined.forEach((c) => L.push(`  ${c.site}: standalone sum ${moneyR(c.sumStandalone)}, combined ${moneyR(c.saving)}, overlap removed ${moneyR(c.overlap)}${c.error ? " — " + c.error : ""}`));
+    if (plan.open.length) { L.push("", "Not placed yet (needs information):"); plan.open.forEach((x) => L.push(`  - ${x.title} (${x.site})${x.value ? `, up to ${moneyR(x.value)}/yr` : ""}: needs ${x.need || "investigation"}`)); }
+    if (plan.alternatives.length) { L.push("", "Alternatives considered:"); plan.alternatives.forEach((x) => L.push(`  - ${x.title} (${x.site}): ${x.why}`)); }
+    L.push("", "Six tools (every site):"); for (const [t, n] of C.PLAN_TOOLS) { L.push(`  ${t} ${n}`);
+      for (const r of C.planCoverage(plan, t)) L.push(`     - ${r.sites.join(", ")}: ${r.text}`); }
+    L.push("", `Rules: pays = payback within ${plan.rules.paysYears} years, after the tax credit and CCA where the analyzer models them (solar), and within the equipment life; under ${moneyR(plan.rules.minAnnual)}/yr is not worth acting on. ${plan.rules.src}.`);
+  }
+  return L.join("\n");
+};
+if (typeof module !== "undefined") module.exports = C;
+})(this);
+
