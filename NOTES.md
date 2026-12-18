@@ -36,6 +36,10 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 - **Dec 16: names that were already in the original live page were removed** (Development tab, code comments, the solar cost benchmark). Case codes used instead: **A** = two-site Calgary D310 test against onBuild, **B** = multi-site recreation facility, **C** = FortisAlberta Rate 61 engine check, **Q1** = rooftop solar installer quote, **R1** as above. The mapping is in `private/cases/case_codes.md`.
 - The first commit (`f0ab76b`) still has the original page, with those names, in its history. Squash it before pushing anywhere others can read.
 
+## The finished page on GitHub
+- Since Dec 18, `dist/index.html` is committed with every update, so there is always a ready-to-open copy (download it from GitHub and double-click). Only synthetic demo data can be in it: `build.py` refuses to write the page if a name or identifier from `private/names.txt` / `private/markers.txt`, or a HUF record, would be in it.
+- Always run `python3 build.py` before committing so the page matches the source.
+
 ## How to test
 ```
 python3 build.py                       # writes dist/index.html (or refuses)
