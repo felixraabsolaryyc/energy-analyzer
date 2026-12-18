@@ -315,27 +315,35 @@ C.PLAN_RULES = {
 C.PLAN_TOOLS = [
   [1, "Rates and delivery charges"], [2, "Demand management"], [3, "Power factor / power quality"],
   [4, "On-site generation"], [5, "Battery storage"], [6, "Operations and monitoring"]];
+const PPA_HOW = "through our financing partner, who owns the system";
 C.PLAN_ROUTES = {
   performance: "Performance-based: no upfront cost, paid from the measured saving",
   purchase: "Purchase",
-  ppa: "No capital: PPA or shared savings",
-  partner: "Partner co-ownership: 50/50 with a partner who designs, finances and runs the system",
+  ppa: "No capital: our financing partner owns the system and keeps the larger share of the savings until it passes to the customer",
+  partner: "Shared ownership: 50/50 with our financing partner; the customer puts in half the cash and keeps more of the savings",
 };
-// step 4 (partial): partner co-ownership, terms as quoted by the partner (Felix, 2026-12-17: "take these numbers for now as they are").
-// Placeholder until a site visit and a firm array price. Figures are for the reference array; other sizes scale with installed cost.
-C.PARTNER_OFFER = {
-  name: "Partner co-ownership 50/50", src: "onBuild partnership proposal (email, Nov 17 2026); placeholder figures until a site visit and firm price",
-  ref: { capex: 175000, ltv: 0.65, share: 0.5, ownerFrom: 16, years: 25, cashIn: 30000, itcBack: 15000, earn1: 109300, earn2: 221500, irrCustomer: 0.28, irrPartner: 0.25 },
-  terms: ["Partner handles design, construction (by Solar YYC), financing, tax credits and grants, and runs the system", "Customer and partner each put in half the cash; returns split 50/50", "Equipment-backed financing at 65% of the array cost", "Customer owns the whole array from year 16"],
+// Step 4: Solar YYC has no PPA of its own; solar financing goes through the partner (onBuild), who quotes each deal (Felix, 2026-12-18).
+// Two structures: 50/50 shared ownership (customer pays half, keeps more of the savings) or partner-owned 100% (no capital, the partner
+// keeps more of the savings). The partner's quote for a site is entered on the site and used as quoted; our own model only cross-checks it.
+// Until a site has a 50/50 quote, the partner's Nov 17 2026 example is scaled to the site's solar cost and shown as a placeholder.
+C.PARTNER = { name: "onBuild",
+  example: { kind: "coown", capex: 175000, custCash: 30000, custCredit: 15000, earn1: 109300, earn2: 221500, ownerFrom: 16, custIrr: 0.28, partnerIrr: 0.25, ltv: 0.65,
+    date: "2026-11-17", ref: "onBuild partnership proposal email (placeholder figures until a site visit and firm price)" },
+  terms: { coown: "onBuild designs, finances (65% equipment loan), claims the credits and runs the system; Solar YYC builds it; customer and onBuild each put in half the cash and split returns until the customer owns it all",
+    owned: "onBuild pays for and owns the system; Solar YYC builds it; the customer pays nothing upfront and gets a share of the savings until the system passes to the customer" } };
+C.PARTNER_QUOTE_FIELDS = [["capex", "Array cost $"], ["custCash", "Customer cash in $"], ["custCredit", "Tax credit back to customer $"], ["earn1", "Customer earnings until transfer $"],
+  ["earn2", "Customer earnings after transfer $"], ["ownerFrom", "Customer owns it all from year"], ["custIrr", "Customer IRR %"], ["partnerIrr", "Partner IRR %"], ["date", "Quote date"], ["ref", "Quote reference"]];
+/** The partner's quote for one structure on a site: as entered, else (50/50 only) the example scaled to this solar cost. */
+C.partnerQuote = function (site, kind, capex) {
+  const q = ((site || {}).partnerOffers || {})[kind];
+  if (q && (ok(q.earn1) || ok(q.earn2))) return { kind, entered: true, ...q, ownerFrom: ok(q.ownerFrom) ? +q.ownerFrom : null, capexGap: ok(q.capex) && capex > 0 ? q.capex / capex - 1 : null };
+  if (kind !== "coown" || !(capex > 0)) return null;
+  const E = C.PARTNER.example, k = capex / E.capex, sc = (x) => x * k;
+  return { kind, entered: false, scale: k, capex, custCash: sc(E.custCash), custCredit: sc(E.custCredit), earn1: sc(E.earn1), earn2: sc(E.earn2), ownerFrom: E.ownerFrom,
+    custIrr: E.custIrr, partnerIrr: E.partnerIrr, date: E.date, ref: E.ref };
 };
-C.partnerRoute = function (capex) {
-  const R = C.PARTNER_OFFER.ref, s = ok(capex) && capex > 0 ? capex / R.capex : null; if (!s) return null;
-  const v = (x) => ({ v: x * s, label: LBL.A });
-  return { capex: { v: capex, label: LBL.A }, scale: s, cashIn: v(R.cashIn), itcBack: v(R.itcBack), net: v(R.cashIn - R.itcBack), earn1: v(R.earn1), earn2: v(R.earn2),
-    irr: { v: R.irrCustomer, label: LBL.A }, itcShareOfCost: 2 * R.itcBack / R.capex, src: C.PARTNER_OFFER.src };
-};
-// step 4: Solar YYC's own model of the two partner structures, on the plan's own solar value (Felix, 2026-12-17: "build your own PPA
-// from that"). Every input is shown; all results ASSUMED. Partner years 1–15, customer owns from year 16 (as in the partner's offer).
+// step 4: our own model of the two partner structures, on the plan's own solar value. A CROSS-CHECK of the partner's quotes only:
+// Solar YYC has no PPA of its own (Felix, 2026-12-18). Every input is shown; all results ASSUMED. Partner years from the quote (default 1–15).
 // Financing is not modelled until a loan rate and term are known (the offer gives 65% loan-to-value but no rate or term).
 C.PPA_TERMS = { partnerYears: 15, share: 0.5, partnerIrr: 0.25, ltv: 0.65, loanRate: null, loanYears: null, src: "Structure and the ~25% partner return from the partner's proposal (Nov 17 2026); savings escalation, credit, CCA and tax rate from " + C.SOLAR_METHOD.source };
 const irrOf = (flows) => { const npv = (r) => flows.reduce((a, f, t) => a + f / Math.pow(1 + r, t), 0); if (npv(0) <= 0) return null;
@@ -371,32 +379,46 @@ C.ppaModel = function ({ capex, value1, prodKwh = null, om = 0, terms = {} }) {
       partnerPay1: pay1, pricePerKwh: prodKwh > 0 ? pay1 / prodKwh : null, partnerIrr: T.partnerIrr }; }
   return { terms: T, capex, value1, prodKwh, om, purchase: { irr: irrOf(purchaseFlows), net: capex - tp.credit }, coown, ppa, label: LBL.A };
 };
-C.ppaLines = function (x) {
-  const r = (x.routes || []).find((y) => y.id === "partner" && y.model); if (!r) return [];
-  const pc = (v) => v === null || v === undefined ? "n/a" : `${Math.round(v * 100)}%`, A = ` [${LBL.A}]`, out = [];
-  for (const [nm, m] of [["at the plan's solar value", r.model.base], ["on Solar Club rates", r.model.club]]) { if (!m) continue;
-    const T = m.terms, co = m.coown, pp = m.ppa;
-    out.push(`Our model, ${nm} (${moneyR(m.value1)}${A} in year 1, ${moneyR(m.capex)}${A} installed): purchase IRR ${pc(m.purchase.irr)}${A}.`,
-      `  ${Math.round(T.share * 100)}/${Math.round((1 - T.share) * 100)} co-ownership${co.loan ? ` with a ${moneyR(co.loan.debt)} loan (${Math.round(T.ltv * 100)}% of cost, ${(co.loan.rate * 100).toFixed(1)}% over ${co.loan.years} years)` : ", no loan"}: customer puts in ${moneyR(co.custCash)}, ${moneyR(co.custCredit)} back as the tax credit; earns ${moneyR(co.earn1)} in years 1–${T.partnerYears} and ${moneyR(co.earn2)} after; customer IRR ${pc(co.custIrr)}, partner IRR ${pc(co.partnerIrr)}${A}.`,
-      pp.reachable ? `  Partner buys it all: at a ${pc(T.partnerIrr)} partner return the customer keeps ${pc(pp.custShare)} of the solar value for ${T.partnerYears} years (${moneyR(pp.custSave1)} in year 1, no capital), then all of it; the partner's share is ${moneyR(pp.partnerPay1)} in year 1${pp.pricePerKwh ? `, about ${(pp.pricePerKwh * 100).toFixed(1)}¢ per solar kWh` : ""}${A}.`
-        : `  Partner buys it all: does not reach a ${pc(T.partnerIrr)} partner return even if the partner keeps all the value for ${T.partnerYears} years (${pc(pp.partnerIrrAtZero)} at best); needs a lower price, a longer term or Solar Club.`); }
-  if (out.length) out.push(`  Inputs: ${C.PPA_TERMS.src}. ${C.PPA_TERMS.loanRate === null ? "No loan modelled: the partner's 65% loan-to-value has no rate or term yet, and its quoted returns depend on it." : ""}`);
-  return out;
-};
 // Figures from outside sources that Claude keeps current (Felix, 2026-12-17): each with where to check it and when it was last checked.
 // C.staleRates(today) lists the ones not checked within maxDays; the internal plan view shows them.
 C.RATE_WATCH = [
   { what: "Solar Club HI / LO / variable rates, cash back, eligibility", where: "solarclub.ca (home, energy-marketer/spotpower, faq)", checked: () => C.SOLAR_CLUB.checked || C.SOLAR_CLUB.retrieved, maxDays: 30 },
-  { what: "Partner co-ownership terms (placeholder)", where: "the partner's latest written proposal", checked: () => "2026-11-17", maxDays: 60 },
+  { what: "onBuild example terms used as the 50/50 placeholder", where: "onBuild's latest written proposal", checked: () => C.PARTNER.example.date, maxDays: 60 },
   { what: "Calgary Local Access Fee", where: "calgary.ca/LAF", checked: () => "2026-11-24", maxDays: 90 },
 ];
 C.staleRates = function (today) { const t = Date.parse(today || new Date().toISOString().slice(0, 10));
   return C.RATE_WATCH.map((r) => ({ ...r, last: r.checked(), age: Math.floor((t - Date.parse(r.checked())) / 864e5) })).filter((r) => r.age > r.maxDays); };
+/** Internal lines for a solar measure's two partner structures: the partner's quote (or placeholder), and our cross-check. */
 C.partnerLines = function (x) {
-  const r = (x.routes || []).find((y) => y.id === "partner" && y.offer); if (!r) return [];
-  const o = r.offer, m = (a) => `${moneyR(a.v)} [${a.label}]`, M = C.SOLAR_METHOD;
-  return [`Partner co-ownership 50/50 (placeholder terms, ${o.scale === 1 ? "as quoted" : `scaled from the quoted $${C.PARTNER_OFFER.ref.capex.toLocaleString("en-CA")} array to ${moneyR(o.capex.v)}`}): customer cash ${m(o.cashIn)}, ${m(o.itcBack)} back in year 1 (net ${m(o.net)}); earnings about ${m(o.earn1)} in years 1–15 and ${m(o.earn2)} in years 16–25 once the customer owns it; IRR about ${Math.round(o.irr.v * 100)}% [${o.irr.label}].`,
-    `Check the offer: its tax credit line is ${Math.round(o.itcShareOfCost * 100)}% of the array cost; the Clean Technology ITC the analyzer uses is ${Math.round(M.itcRate * 100)}%. Years 16–25 assume Solar Club rates still hold. Source: ${o.src}.`];
+  const r = (x.routes || []).find((y) => y.id === "partner" && y.info); if (!r) return [];
+  const I = r.info, A = `[${LBL.A}]`, pc = (v) => ok(v) ? `${Math.round(v * 100)}%` : "n/a", m = (v) => ok(v) ? `${moneyR(v)} ${A}` : "—", M = C.SOLAR_METHOD, out = [];
+  const mb = I.model && I.model.base, mc = I.model && I.model.club;
+  const implied = (q) => { if (!ok(q.earn2) || !ok(q.ownerFrom) || q.ownerFrom > M.years) return null; let f = 0; for (let y = q.ownerFrom; y <= M.years; y++) f += Math.pow(1 - M.degr, y - 1) * Math.pow(1 + M.esc, y - 1); return q.earn2 / f; };
+  const head = (q, name) => !q ? `${name}: no ${C.PARTNER.name} quote for this site yet.`
+    : `${name}, ${q.entered ? `${C.PARTNER.name} quote ${q.date || ""}${q.ref ? ` (${q.ref})` : ""}` : `placeholder: ${C.PARTNER.name}'s ${q.date} example scaled to ${moneyR(q.capex)}; enter ${C.PARTNER.name}'s quote for this site`}: `
+      + [ok(q.custCash) ? `customer cash ${m(q.custCash)}` : null, ok(q.custCredit) ? `${m(q.custCredit)} back as the tax credit` : null,
+        ok(q.earn1) ? `customer earnings ${m(q.earn1)} until year ${q.ownerFrom ? q.ownerFrom - 1 : "?"}` : null, ok(q.earn2) ? `${m(q.earn2)} after, once the customer owns it` : null,
+        ok(q.custIrr) ? `customer IRR ${pc(q.custIrr)}` : null, ok(q.partnerIrr) ? `${C.PARTNER.name} IRR ${pc(q.partnerIrr)}` : null].filter(Boolean).join("; ") + ".";
+  const check = (q) => { if (!q || !mb) return [];
+    const v1 = implied(q), bits = [];
+    if (v1) bits.push(`its figures imply about ${moneyR(v1)} of solar value in year 1; our model has ${moneyR(mb.value1)} at the plan's value${mc ? ` and ${moneyR(mc.value1)} on Solar Club rates` : ""}`);
+    if (q.kind === "coown" && ok(q.custCredit) && ok(q.capex) && q.capex > 0) { const sh = 2 * q.custCredit / q.capex; if (Math.abs(sh - M.itcRate) > 0.02) bits.push(`its tax credit line is ${pc(sh)} of the array cost, against the ${pc(M.itcRate)} Clean Technology ITC`); }
+    if (q.capexGap !== null && q.capexGap !== undefined && Math.abs(q.capexGap) > 0.1) bits.push(`its array cost differs from this plan's solar cost by ${pc(q.capexGap)}`);
+    if (ok(q.ownerFrom) && q.ownerFrom <= M.years) bits.push(`years ${q.ownerFrom}–${M.years} assume today's export arrangement (e.g. Solar Club) still holds`);
+    return bits.length ? [`  Check against our numbers: ${bits.join("; ")}.`] : []; };
+  // 50/50
+  out.push(head(I.coown, "Shared ownership 50/50"), ...check(I.coown));
+  const ours = (mm, nm) => mm && mm.coown ? `  Our model, ${nm}, no loan: customer IRR ${pc(mm.coown.custIrr)}, ${C.PARTNER.name} IRR ${pc(mm.coown.partnerIrr)} ${A}.` : null;
+  out.push(...[ours(mb, "plan's value"), ours(mc, "Solar Club")].filter(Boolean));
+  // partner-owned 100%
+  out.push(head(I.owned, `${C.PARTNER.name} owns 100%`), ...check(I.owned));
+  const own = (mm, nm) => { if (!mm || !mm.ppa) return null; const p = mm.ppa, T = mm.terms;
+    return p.reachable ? `  Our estimate, ${nm}: for ${C.PARTNER.name} to earn ${pc(T.partnerIrr)}, the customer keeps about ${pc(p.custShare)} of the solar value for ${T.partnerYears} years (${moneyR(p.custSave1)} ${A} in year 1, no capital), then all of it.`
+      : `  Our estimate, ${nm}: ${C.PARTNER.name} can't reach ${pc(T.partnerIrr)} on this system even keeping all the value for ${T.partnerYears} years (${pc(p.partnerIrrAtZero)} at best).`; };
+  out.push(...[own(mb, "plan's value"), own(mc, "Solar Club")].filter(Boolean));
+  if (I.clubNote) out.push(`  ${I.clubNote}`);
+  out.push(`  Our model: ${C.PPA_TERMS.src}. No loan modelled until ${C.PARTNER.name} gives its loan rate and term.`);
+  return out;
 };
 
 const toolOf = (k) => /_rate_|_contract$|_billing_|_renewal$/.test(k) ? 1 : /_peaks$/.test(k) ? 2 : /_pf(_none)?$/.test(k) ? 3
@@ -557,7 +579,7 @@ function goalFigures(it, prev, cur, f, sr) {
   const M = C.SOLAR_METHOD;
   g.esg = ok(g.kwh) ? { v: Math.max(0, g.kwh) / 1000 * M.gridFactor.t_per_mwh, label: LBL.A, note: `${M.gridFactor.t_per_mwh} t/MWh, Alberta grid ${M.gridFactor.year} (${M.source})` } : null;
   const ppa = (it.routes || []).some((r) => r.id === "ppa"), perf = (it.routes || []).some((r) => r.id === "performance");
-  g.nocapital = perf ? { v: 0, label: LBL.C, how: "no upfront cost" } : ppa ? { v: 0, label: LBL.C, how: "through a PPA or shared savings" } : { v: it.cost && it.cost.v, label: it.cost && it.cost.label, how: "purchase" };
+  g.nocapital = perf ? { v: 0, label: LBL.C, how: "no upfront cost" } : ppa ? { v: 0, label: LBL.C, how: PPA_HOW } : { v: it.cost && it.cost.v, label: it.cost && it.cost.label, how: "purchase" };
   g.running = runsChange(it.key) ? { v: 1, text: "Changes when some loads run" } : { v: 0, text: "No change to how the site runs" };
   g.pay = { v: it.added ? it.added.v : it.values.annual.v, label: it.values.annual.label };
   return g;
@@ -593,10 +615,10 @@ function applyGoal(plan, goal) {
     if (G === "budget") { const per = bySite("budget").filter((r) => r.v > 0.5);
       text = `For bills you can budget: the plan lowers the highest monthly bill${per.length > 1 ? "s" : ""} ${per.map((r) => `${per.length > 1 ? `at ${r.site} ` : ""}by about ${moneyR(r.v)} [${r.label}]${r.c && r.c.highest ? ` (from ${moneyR(r.c.highest)} [${LBL.C}])` : ""}`).join(", ")}, and saves ${moneyR(plan.total.saving)} [${plan.total.label}] a year.`;
       needs = ["the retail contract (fixed price and end date), to lock in the energy part of the bill"]; }
-    if (G === "nocapital") { const perf = inPlan.filter((x) => x.goal.nocapital.how === "no upfront cost"), ppa = inPlan.filter((x) => x.goal.nocapital.how === "through a PPA or shared savings");
+    if (G === "nocapital") { const perf = inPlan.filter((x) => x.goal.nocapital.how === "no upfront cost"), ppa = inPlan.filter((x) => x.goal.nocapital.how === PPA_HOW);
       const v = perf.reduce((a, x) => a + money0(x), 0), lab = perf.some((x) => x.values.annual.label === LBL.A) ? LBL.A : LBL.C;
       text = (perf.length ? `${moneyR(v)} [${lab}] a year of savings needs no capital: ${perf.length === 1 ? "one change" : `${perf.length} changes`} to paperwork or operations, before any performance fee.` : "None of the savings comes without equipment.")
-        + (ppa.length ? ` ${ppa.length === 1 ? "The equipment in group 2 can" : `The ${ppa.length} equipment measures in group 2 can`} also be installed with no capital through a PPA or shared savings; you then share ${ppa.length === 1 ? "its" : "their"} saving with the owner.` : ""); }
+        + (ppa.length ? ` ${ppa.length === 1 ? "The equipment in group 2 can" : `The ${ppa.length} equipment measures in group 2 can`} also be installed with no capital through our financing partner, who owns the system; you then share ${ppa.length === 1 ? "its" : "their"} saving with the partner until ownership passes to you.` : ""); }
     if (G === "running") { const ch = inPlan.filter((x) => x.goal.running.v === 1).length;
       text = `${n - ch} of the ${n} measures ${n - ch === 1 ? "doesn't" : "don't"} change how the site runs${ch ? `; ${ch} change${ch > 1 ? "" : "s"} when some loads run and ${ch > 1 ? "are" : "is"} agreed with your operations team first` : ""}. Together they save ${moneyR(plan.total.saving)} [${plan.total.label}] a year.`;
       needs = ["a list of critical loads and recent outages, to size backup power"]; }
@@ -813,12 +835,17 @@ C.plan = function (res, project, cfg = {}) {
           ].filter(Boolean) });
         routes.push({ id: "ppa", fit: pl ? "modelled" : "available", detail: pl ? pl.title : "A partner owns and maintains the system; the customer pays nothing upfront. Terms not modelled for this site.",
           v: pl && pl.conf !== INV ? pl.annual : null, label: pl ? LBL.A : null });
-        const po = C.partnerRoute(costV), sv = ok(o.annual) ? +o.annual : null, z = sr.S && sr.S.solar && sr.S.solar.club;
+        const sv = ok(o.annual) ? +o.annual : null, z = sr.S && sr.S.solar && sr.S.solar.club;
         const clubUp = z && !z.blocked && ok(z.savingSeason) ? z.savingSeason - z.adminYr : null;
-        const mb = costV && sv > 0 ? C.ppaModel({ capex: costV, value1: sv, prodKwh, om: o.om || 0 }) : null;
-        const mc = costV && sv > 0 && clubUp !== null ? C.ppaModel({ capex: costV, value1: sv + clubUp, prodKwh, om: o.om || 0 }) : null;
-        routes.push({ id: "partner", fit: po ? "modelled" : "available", detail: C.PARTNER_OFFER.terms.join("; ") + ".", offer: po,
-          model: mb || mc ? { base: mb, club: mc, clubNote: z ? (z.blocked ? "Solar Club not modelled: the site fails a published Solar Club rule (see the Solar Club scenario)." : clubUp === null ? "Solar Club not modelled: no current retail rate to compare with." : null) : null } : null });
+        const qc = C.partnerQuote(site, "coown", costV), qo = C.partnerQuote(site, "owned", costV);
+        const yrsOf = (q) => q && ok(q.ownerFrom) && q.ownerFrom > 1 ? { partnerYears: q.ownerFrom - 1 } : {};
+        const tgt = { ...yrsOf(qo || qc), ...(qo && ok(qo.partnerIrr) ? { partnerIrr: +qo.partnerIrr } : qc && ok(qc.partnerIrr) ? { partnerIrr: +qc.partnerIrr } : {}) };
+        const mb = costV && sv > 0 ? C.ppaModel({ capex: costV, value1: sv, prodKwh, om: o.om || 0, terms: tgt }) : null;
+        const mc = costV && sv > 0 && clubUp !== null ? C.ppaModel({ capex: costV, value1: sv + clubUp, prodKwh, om: o.om || 0, terms: tgt }) : null;
+        const info = { coown: qc, owned: qo, model: mb || mc ? { base: mb, club: mc } : null,
+          clubNote: z ? (z.blocked ? "Solar Club not modelled: the site fails a published Solar Club rule (see the Solar Club scenario)." : clubUp === null ? "Solar Club not modelled: no current retail rate to compare with." : null) : null };
+        if (!pl) { routes[routes.length - 1].detail = C.PARTNER.terms.owned + "."; routes[routes.length - 1].fit = qo ? "quoted" : "available"; }
+        routes.push({ id: "partner", fit: qc && qc.entered ? "quoted" : "available", detail: C.PARTNER.terms.coown + ".", info });
       } else routes.push({ id: "purchase", fit: "available", detail: "Customer owns the equipment." }, { id: "ppa", fit: "available", detail: "Can be included in a shared-savings or placement agreement; terms not modelled." });
       const what = /_solar$/.test(k) ? `Rooftop solar, about ${so.kwp} kW DC${sizeAssumed ? (sr.solarSizing && so.auto ? " (starter size, matched to the site's own load)" : " (starter size)") : ""}` : /_pf$/.test(k) ? (sr.S && sr.S.pf && sr.S.pf[1] && sr.S.pf[1].info.maxKvar ? `Capacitor bank, about ${Math.round(sr.S.pf[1].info.maxKvar)} kVAR, to raise power factor to 0.95` : "Capacitor bank to raise power factor to 0.95 (size from interval data or a site survey)") : o.title;
       const common = { values: vals, what, life, confidence: cf, routes, partner: o.approvals || "", watch: o.watch || [], risk: o.risk || "", notes: o.notes || [], next: o.next || "", info: o.info || [] };
@@ -1003,8 +1030,8 @@ C.planText = function (plan, view = "customer") {
   sec(2, "Equipment that pays for itself", plan.groups.pays, (x, i) => [
     `   ${i + 1}. ${T(x)} (${x.site}): ${amt(x.added || x.values.annual)} a year, ${x.quoteNeeded ? x.reason : `${amt(x.cost)} installed, ${yrs(x.payback.v)} payback${x.payback.basis === "after_tax" ? " after the tax credit and CCA" : ""}${tag(x.payback.label)}`}`,
     `      What: ${x.what}. How it's paid: ${route(x)}.`, ...[gf(x)].filter(Boolean),
-    ...(I ? [...[...C.partnerLines(x), ...C.ppaLines(x)].map((y) => "      " + y), `      Confidence ${x.confidence.level}${x.confidence.drops.length ? ": " + x.confidence.drops.map((d) => `${d.why} (needs: ${d.doc})`).join("; ") : ""}`, ...(x.info && x.info.length ? [`      Before quoting: ${x.info.join("; ")}`] : []), ...(x.partner ? [`      Approvals: ${x.partner}`] : []), ...(x.risk ? [`      Risk: ${x.risk}`] : [])] : [])]);
-  sec(3, "Equipment that doesn't pay", plan.groups.nopay, (x, i) => [`   ${i + 1}. ${T(x)} (${x.site}): ${x.reason}`, ...(G === "esg" ? [gf(x)].filter(Boolean) : []), ...(I ? [...C.partnerLines(x), ...C.ppaLines(x)].map((y) => "      " + y) : []),
+    ...(I ? [...C.partnerLines(x).map((y) => "      " + y), `      Confidence ${x.confidence.level}${x.confidence.drops.length ? ": " + x.confidence.drops.map((d) => `${d.why} (needs: ${d.doc})`).join("; ") : ""}`, ...(x.info && x.info.length ? [`      Before quoting: ${x.info.join("; ")}`] : []), ...(x.partner ? [`      Approvals: ${x.partner}`] : []), ...(x.risk ? [`      Risk: ${x.risk}`] : [])] : [])]);
+  sec(3, "Equipment that doesn't pay", plan.groups.nopay, (x, i) => [`   ${i + 1}. ${T(x)} (${x.site}): ${x.reason}`, ...(G === "esg" ? [gf(x)].filter(Boolean) : []), ...(I ? C.partnerLines(x).map((y) => "      " + y) : []),
     ...(I && x.routes && x.routes[0] && x.routes[0].incentives ? x.routes[0].incentives.map((r) => `      ${r.name}: ${r.v ? moneyR(r.v) + tag(r.label) : "—"} (applies: ${r.applies}; ${r.note})${r.exitCost ? `; exit cost ${r.exitCost.v !== null ? moneyR(r.exitCost.v) + tag(r.exitCost.label) : "not on file"}` : ""}`) : [])]);
   const evl = (plan.ev || []).filter((e) => !e.error);
   if (evl.length) { L.push("Planned EV charging:");
@@ -1073,7 +1100,7 @@ C.planReport = function (plan, view = "customer", o = {}) {
   if (plan.contracts && plan.contracts.length) H.push(`<section><h3>What the retail contract shows</h3><ul>${plan.contracts.map((c) => `<li><b>${escH(c.site)}:</b> ${[c.termEnd ? `fixed price ends ${escH(c.termEnd)}` : "end date not on file", c.exitFee ? `early termination fee ${moneyR(c.exitFee.v)}${tag(c.exitFee.label)}` : c.exitTerms ? `early termination: ${escH(c.exitTerms)}` : null, c.price ? `energy price $${c.price.v.toFixed(4)}/kWh${tag(c.price.label)}` : null].filter(Boolean).join("; ")}.</li>`).join("")}</ul></section>`);
   // 3–5. the three groups
   const conf = (x) => I ? `<p class="intl">Confidence ${escH(x.confidence.level)}${x.confidence.drops.length ? ": " + escH(x.confidence.drops.map((d) => `${d.why} (needs: ${d.doc})`).join("; ")) : ""}</p>`
-    + [x.watch && x.watch.length ? `Watch: ${x.watch.join(" | ")}` : null, x.risk ? `Risk: ${x.risk}` : null, x.info && x.info.length ? `Before quoting: ${x.info.join("; ")}` : null, x.partner ? `Partner / approvals: ${x.partner}` : null, ...C.partnerLines(x), ...C.ppaLines(x)].filter(Boolean).map((t) => `<p class="intl">${eT(t)}</p>`).join("") : "";
+    + [x.watch && x.watch.length ? `Watch: ${x.watch.join(" | ")}` : null, x.risk ? `Risk: ${x.risk}` : null, x.info && x.info.length ? `Before quoting: ${x.info.join("; ")}` : null, x.partner ? `Partner / approvals: ${x.partner}` : null, ...C.partnerLines(x)].filter(Boolean).map((t) => `<p class="intl">${eT(t)}</p>`).join("") : "";
   const gf = (x) => { const t = C.goalFigure(x, G); return t ? `<p>For your goal: ${eT(t)}.</p>` : ""; };
   const card = (x, kind) => `<div class="card ${kind}"><div class="hd"><h3>${escH(T(x))}<small>${escH(x.site)}</small></h3><div class="big">${x.notPriced ? "<small>priced once offers are in</small>" : amt(x.added || x.values.annual) + "<small>a year</small>"}</div></div>
     <p><b>What:</b> ${eT(x.what)}.</p>${kind === "pays" ? `<p><b>Cost and payback:</b> ${x.quoteNeeded ? eT(x.reason) : `${amt(x.cost)} installed, ${yrs(x.payback.v)} payback${x.payback.basis === "after_tax" ? " after the tax credit and CCA" : ""}${tag(x.payback.label)}`}</p>` : ""}

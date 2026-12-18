@@ -195,12 +195,17 @@ const moneyR=(x)=>`$${Math.round(x).toLocaleString("en-CA")}`;
   ok(!m.ppa.reachable || m.ppa.custShare>=0, 'step4: unreachable target reported, not forced');
   const lv=C.ppaModel({capex:cap,value1:v1,terms:{loanRate:0,loanYears:10}}); ok(Math.abs(lv.coown.custCash-0.5*0.35*cap)<1e-6 && Math.abs(lv.coown.loan.service-0.65*cap/10)<1e-6, 'step4: loan at 0% = equity 35%, debt repaid evenly');
   ok(C.ppaModel({capex:0,value1:v1})===null && C.ppaModel({capex:cap,value1:0})===null, 'step4: no model without a cost and a value');
-  const q=C.partnerRoute(C.PARTNER_OFFER.ref.capex); ok(q.scale===1 && q.cashIn.v===30000 && q.itcBack.v===15000 && q.earn1.v===109300 && q.earn2.v===221500 && q.irr.v===0.28, 'step4: the offer as quoted at its own array cost');
+  const site={partnerOffers:{owned:{capex:200000,earn1:60000,earn2:250000,ownerFrom:16,partnerIrr:0.2,date:'2026-12-01',ref:'test'}}};
+  const qc=C.partnerQuote(site,'coown',175000), qo=C.partnerQuote(site,'owned',200000);
+  ok(!qc.entered && qc.scale===1 && qc.custCash===30000 && qc.custCredit===15000 && qc.earn1===109300 && qc.earn2===221500 && qc.custIrr===0.28, 'step4: the 50/50 placeholder is onBuild\'s example as quoted at its own cost');
+  ok(qo.entered && qo.earn1===60000 && qo.capexGap===0 && C.partnerQuote({},'owned',200000)===null, 'step4: an entered onBuild quote is used as entered; no invented 100% quote');
   const p=L.demoProject(ctx); p.sites.forEach(s=>{s.retailRate=0.09;s.retailSource='bill';}); const pl=C.plan(L.run(ctx,p),p), cust=C.planText(pl,'customer'), int=C.planText(pl,'internal');
   const sol=[...pl.groups.pays,...pl.groups.nopay].filter(x=>/_solar$/.test(x.key)); ok(sol.length && sol.every(x=>x.routes.some(r=>r.id==='partner')), 'step4: every solar measure carries the partner route');
-  ok(/Partner co-ownership 50\/50 \(placeholder/.test(int) && /Our model, at the plan/.test(int) && !/placeholder terms|Our model/.test(cust), 'step4: partner figures in the internal view only');
-  const rc=C.planReport(pl,'customer',{project:'x'}); ok(!/placeholder terms|Our model|IRR/.test(rc), 'step4: no partner figures in the customer report');
-  ok(sol.every(x=>!x.routes.some(r=>r.id==='partner') || x.routes.find(r=>r.id==='partner').offer), 'step4: the offer scales to each solar cost');
+  ok(/Shared ownership 50\/50, placeholder: onBuild/.test(int) && /onBuild owns 100%: no onBuild quote for this site yet/.test(int) && /Our estimate/.test(int) && !/placeholder|Our estimate|Our model|onBuild/.test(cust), 'step4: onBuild figures and our estimate in the internal view only');
+  const rc=C.planReport(pl,'customer',{project:'x'}); ok(!/placeholder|Our estimate|Our model|IRR|onBuild/.test(rc), 'step4: no partner figures in the customer report');
+  ok(sol.every(x=>x.routes.find(r=>r.id==='partner').info.coown), 'step4: every solar measure has a 50/50 quote or placeholder');
+  { const p2=L.demoProject(ctx); p2.sites.forEach(s=>{s.retailRate=0.09;s.retailSource='bill';}); p2.sites[0].partnerOffers={owned:{earn1:50000,earn2:300000,ownerFrom:16,partnerIrr:0.2,date:'2026-12-10',ref:'Q-1'}};
+    const t2=C.planText(C.plan(L.run(ctx,p2),p2),'internal'); ok(/onBuild owns 100%, onBuild quote 2026-12-10 \(Q-1\)/.test(t2) && /(earn|reach) 20%/.test(t2), 'step4: an entered 100% quote shows as quoted and sets the cross-check target'); }
 }
 { ok(C.staleRates('2026-12-17').length===0 && C.staleRates('2027-02-01').some(r=>/Solar Club/.test(r.what)), 'rates: Solar Club flagged once 30 days pass since its check');
   ok(C.SOLAR_CLUB.hi===0.40 && C.SOLAR_CLUB.lo===0.0545, 'rates: Solar Club 40.00¢ / 5.45¢ as on solarclub.ca 2026-12-17'); }

@@ -40,7 +40,7 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 ```
 python3 build.py                       # writes dist/index.html (or refuses)
 node harness/bills_lock.js             # demo bills must be identical
-node harness/snapshot.js step7         # 0 changed = no unintended change (engine, plan, goal, step 5, battery, solar sizing, EV and screening values)
+node harness/snapshot.js step4c        # 0 changed = no unintended change (engine, plan, goal, step 5, battery, solar sizing, EV and screening values)
 node harness/plan_check.js             # plan rules, must end "0 failed"
 node harness/compare.js demo v0 current
 node harness/compare.js r1 v0 current  # needs private/
@@ -354,6 +354,14 @@ The solar yield reference (`C.SOLAR_REF`) and the quote cost curve (`C.SOLAR_COS
   - the partner's Excel or loan rate and term;
   - Solar YYC's own PPA terms (customer share, term, buyout), which would replace the 25% target;
   - whether partner figures should ever appear in the customer view.
+
+### Update Dec 18: onBuild quotes per site (`C.partnerQuote`, `site.partnerOffers`, `C.partnerLines`)
+- Felix: Solar YYC has no PPA; onBuild provides the exact numbers per deal. It's usually 50/50 shared ownership (onBuild keeps more of the savings) or onBuild owns 100% (onBuild keeps more still).
+- **Quotes are inputs, not outputs.** The site editor stores both structures in `site.partnerOffers.{coown,owned}`. An entered quote is printed as entered, with its date, reference and the gap to our solar cost.
+- **Without a quote:** 50/50 uses the Nov 17 example scaled to cost, marked "placeholder". 100% prints "no onBuild quote for this site yet". Nothing is invented.
+- **Our model (`C.ppaModel`) is a cross-check only:** customer and onBuild IRR on the plan's own value, and for 100% the share the customer could keep at onBuild's target (or "can't reach").
+- Customer wording is "through our financing partner, who owns the system". onBuild's name and figures stay in the internal view.
+- Baseline: `golden_demo_step4c.json`.
 
 ## Source watch (`harness/source_watch.js`, `harness/sources.json`, `harness/source_state.json`)
 - Felix (Dec 17): "make sure you regularly scan all the pages and sources that we need for our analysis" and "these numbers you need to keep up to date yourself".
