@@ -764,6 +764,88 @@ C.evImpact = function (sr, ev, planOpps) {
     note: `Charging pattern ASSUMED: unmanaged = all ${ev.count} chargers at ${ev.kw} kW from the start of the window until ${need} kWh is in; load-managed = the same energy kept under the month's highest demand${raised ? `, raised on ${raised} day(s) when it can't fit` : ""}.${short ? ` On ${short} day(s) the window is too short for ${need} kWh even at full power.` : ""}` };
 };
 
+/* ---------------------------------------------------------------- field playbook (Felix, 2026-12-18)
+ * "Successful business is sometimes off the books": levers that no tariff or contract states, learned from deals and from
+ * partners (onBuild first). Each lever is detected from data the analyzer already has, carries the yearly amount that is at
+ * stake (CALCULATED from the tariff engine where possible), and a game plan: who to call and what to ask.
+ * Rules: FIELD items are never added to the plan's totals (no double counting with measures); the number shown is what is at
+ * stake, not a promised saving; whether the lever works is unconfirmed until a deal confirms it (status + source on each);
+ * internal view only, because the customer view carries no open questions. New lessons go in C.FIELD_PLAYBOOK. */
+C.FIELD_RULES = {
+  idleShare: 0.05,     // a site under 5% of the project's largest site's yearly kWh is "low use" (same rule as the bills-only screening)
+  volumeGap: 0.25,     // with no volume band on file: yearly use 25% or more away from the contract's planned volume is worth a call
+  contractFar: 366,    // a fixed price ending more than 12 months out (days): the renewal item doesn't cover it, the playbook does
+};
+C.FIELD_PLAYBOOK = [
+  { id: "idle_meter", title: "Remove or consolidate a low-use meter", source: "onBuild, as told by Felix (Dec 2026): a meter with no noticeable use can be bought out for a small fee or removed free; the utility doesn't raise it", status: "unconfirmed", added: "2026-12-18" },
+  { id: "not_on_contract", title: "Site not on the retail contract", source: "J1 review (Dec 2026): one site was missing from the account's retail contract; such a site may be billed at a default or different rate", status: "unconfirmed", added: "2026-12-18" },
+  { id: "volume_mismatch", title: "Contract volume doesn't match actual use", source: "J1 review (Dec 2026): contracted volumes far from actual use; proposed by Claude as grounds to ask the retailer to re-plan", status: "unconfirmed", added: "2026-12-18" },
+  { id: "contract_far", title: "Contract isn't a wall: ask before it ends", source: "Felix (Dec 2026), from deals with onBuild: a contract end date is where the conversation starts, not a reason to stop", status: "unconfirmed", added: "2026-12-18" },
+  { id: "ratchet_relief", title: "Billed demand set by an old peak", source: "Proposed by Claude (Dec 2026), to test with the WSP: no published rule found for resetting a ratchet on request", status: "unconfirmed", added: "2026-12-18" },
+];
+const fieldDays = (per) => { const m = String(per || "").match(/(\d{4}-\d{2}-\d{2})\s*→\s*(\d{4}-\d{2}-\d{2})/); return m ? (Date.parse(m[2]) - Date.parse(m[1])) / 86400000 + 1 : null; };
+/** Yearly delivery charges from a site's bill lines: all, and those charged whatever the use (per day, per month, billing demand). */
+C.fieldCharges = function (sr) {
+  const ps = (sr.lines || []).filter((p) => p && Array.isArray(p.lines)); if (!ps.length) return null;
+  let days = 0, all = 0, fixed = 0;
+  for (const p of ps) { const d = fieldDays(p.period); if (!d) return null; days += d;
+    for (const l of p.lines) { const a = +l.amount || 0; all += a; if (/^per_day$|^per_month|billing/.test(l.basis || "")) fixed += a; } }
+  const k = days ? 365 / days : null; return k ? { all: all * k, fixed: fixed * k, days } : null;
+};
+C.fieldValue = (v) => !v ? "" : v.sens ? ` Every 1¢/kWh on its energy price is worth ${moneyR(v.v)}/yr [${v.label}].` : ` At stake: ${moneyR(v.v)}${v.per ? " " + v.per : "/yr"} [${v.label}], ${v.basis}.`;
+C.fieldLevers = function (res, project, cfg = {}) {
+  const R = { ...C.FIELD_RULES, ...(cfg.fieldRules || {}) }, P = Object.fromEntries(C.FIELD_PLAYBOOK.map((x) => [x.id, x]));
+  const now = cfg.today ? Date.parse(cfg.today) : Date.now(), out = [], all = res.sites || [];
+  const hit = (id, sr, x) => out.push({ lever: id, title: P[id].title, source: P[id].source, status: P[id].status, site: sr.site.name, siteId: sr.site.id, ...x });
+  const kwhOf = (sr) => sr.cons && ok(sr.cons.annualKwh) ? sr.cons.annualKwh : null, kmax = Math.max(0, ...all.map(kwhOf).filter(ok));
+  const contracts = all.map((sr) => sr.site.contractInfo).filter((c) => c && c.accounts_listed);
+  for (const sr of all) {
+    const s = sr.site, ci = s.contractInfo || {}, kwh = kwhOf(sr), wsp = s.wsp || "the WSP", ch = C.fieldCharges(sr);
+    // 1. low-use meter: only on a project with more than one site (the only meter is not removed)
+    if (all.length > 1 && ok(kwh) && kmax > 0 && kwh < R.idleShare * kmax) hit("idle_meter", sr, {
+      facts: [`about ${Math.round(kwh).toLocaleString("en-CA")} kWh a year [MEASURED], ${Math.round(kwh / kmax * 100)}% of the largest site on this account`],
+      value: ch ? { v: ch.all, label: "CALCULATED", basis: `the site's delivery charges a year, ${moneyR(ch.fixed)} of them charged whatever the use (tariff engine, ${Math.round(ch.days)} days of bills)` } : null,
+      steps: ["Ask the customer what this meter still feeds and whether it's needed (gate, sign, shed, vacant unit).",
+        `Call ${wsp}: what does it cost to remove or de-energize this site, and is it free for a meter with almost no use?`,
+        ci.account_change_terms ? `Retail contract, removing a site: "${ci.account_change_terms}". Confirm with the retailer in writing.` : "Check the retail contract's clause for removing a site, and confirm with the retailer in writing.",
+        "If the load is still needed, price moving it onto another meter on the same property (electrician quote)."] });
+    // 2. site missing from another site's contract list
+    if (s.siteCode && !hasContract(s) && contracts.length && !contracts.some((c) => String(c.accounts_listed).replace(/\s/g, "").includes(String(s.siteCode).replace(/\s/g, "")))) hit("not_on_contract", sr, {
+      facts: [`Site ID ${s.siteCode} isn't listed on the account's retail contract`],
+      value: ok(kwh) ? { v: kwh * 0.01, sens: true, label: "CALCULATED" } : null,
+      steps: ["Find what this site pays for energy now (a recent bill: retailer, rate, default or market).",
+        "Check whether the main contract is exclusive or full-requirements (it may already cover this site).",
+        "Ask the retailer to add the site at the contract price, or get a competing offer for it."] });
+    // 3. planned volume vs actual
+    const pv = ok(ci.planned_volume_kwh) ? +ci.planned_volume_kwh : null;
+    if (pv && ok(kwh) && pv > 0) { const gap = kwh / pv - 1, lo = ok(ci.volume_band_min_pct) ? +ci.volume_band_min_pct / 100 : null, hi = ok(ci.volume_band_max_pct) ? +ci.volume_band_max_pct / 100 : null;
+      const out1 = lo !== null || hi !== null ? (lo !== null && kwh < pv * lo) || (hi !== null && kwh > pv * hi) : Math.abs(gap) >= R.volumeGap; // band as % of plan, e.g. 80 and 120
+      if (out1) hit("volume_mismatch", sr, {
+        facts: [`contract planned on ${Math.round(pv).toLocaleString("en-CA")} kWh a year [MEASURED] in the contract; actual use ${Math.round(kwh).toLocaleString("en-CA")} kWh [MEASURED], ${gap >= 0 ? "+" : ""}${Math.round(gap * 100)}%${lo !== null || hi !== null ? ", outside the contract's volume band" : ""}`],
+        value: { v: kwh * 0.01, sens: true, label: "CALCULATED" },
+        steps: [gap > 0 ? "Check the bills: is the use above the planned volume priced at the contract rate or at market? That's what it costs today." : "Check the contract and bills for charges on use below the planned volume.",
+          "Ask the retailer to re-plan the volume to actual use (and re-price if it helps the customer).",
+          "Use the mismatch in the renewal or a blend-and-extend talk."] }); }
+    // 4. long contract: not a wall
+    const te = ci.term_end ? Date.parse(ci.term_end) : NaN;
+    if (!isNaN(te) && te - now > R.contractFar * 86400000) hit("contract_far", sr, {
+      facts: [`fixed price runs to ${ci.term_end}${ok(ci.energy_rate_per_kwh) ? ` at $${ci.energy_rate_per_kwh}/kWh` : ""}${ok(ci.exit_fee) ? `; early termination fee $${Math.round(+ci.exit_fee).toLocaleString("en-CA")}` : ci.early_termination ? `; early termination: ${ci.early_termination}` : ""}`],
+      value: ok(kwh) ? { v: kwh * 0.01, sens: true, label: "CALCULATED" } : null,
+      steps: ["Get one or two current offers for the same sites (fixed and variable).",
+        "Ask the retailer what it would take to re-price now: blend-and-extend, early renewal, or releasing sites.",
+        ok(ci.exit_fee) ? "Compare the exit fee with the saving over the remaining term at the best offer." : "Get the exit terms in writing and compare them with the saving over the remaining term."] });
+    // 5. billed demand above actual peaks (ratchet)
+    const rp = sr.ratchetPrem && ok(sr.ratchetPrem.total) ? sr.ratchetPrem.total : 0;
+    if (rp >= (C.PLAN_RULES.minAnnual || 100)) { const last = sr.ratchetPrem.rows[sr.ratchetPrem.rows.length - 1];
+      hit("ratchet_relief", sr, {
+        facts: [`billed demand above metered demand in ${sr.ratchetPrem.rows.length} billing period${sr.ratchetPrem.rows.length > 1 ? "s" : ""}${last ? `; latest ${Math.round(last.billing)} vs ${Math.round(last.metered)} ${sr.ratchetPrem.unit || "kVA"} (${last.source})` : ""}`],
+        value: { v: rp, per: "over the bills on file", label: "CALCULATED", basis: "what the ratchet cost above actual demand (tariff engine); overlaps with preventing spikes, so not added to it" },
+        steps: [`Ask ${wsp} whether billing demand can be reviewed or reset: has the site changed (equipment removed, process ended)?`,
+          "If the old peak was a one-off (start-up, fault, testing), say so with the date and ask for it in writing.",
+          "Keep the spike-prevention measure regardless: it stops the next ratchet."] }); }
+  }
+  return out;
+};
 C.plan = function (res, project, cfg = {}) {
   const R = { ...C.PLAN_RULES, ...(cfg.rules || {}) }, prof = C.profileOf(project);
   // Step 5: only sites with usage data are analysed. A site with a contract only, or nothing, is listed with its input
@@ -969,7 +1051,7 @@ C.plan = function (res, project, cfg = {}) {
   missing.forEach((x) => docs.unshift(`The usage history (HUF) for ${x.site}`));
   const energyIn = sites.every((sr) => ok(sr.site.retailRate));
   return applyGoal({ scope: energyIn ? "full" : "delivery", rules: R, verdict, groups: { free, pays, nopay }, combined, total: { base: totalBase, saving: totalSaving, firstYear: fy, after: totalBase - totalSaving, knownCost, label: combined.some((c) => c.label === LBL.A) ? LBL.A : LBL.C },
-    confidence: { level: ["Low", "Medium", "High"][level], docs, coreMissing: notDone }, next: nextDocs, open, alternatives, coverage, sites: siteInfo, contracts, ev: evs, sector: psector, labels: LBL, routes: C.PLAN_ROUTES, tools: C.PLAN_TOOLS }, cfg.goal || prof.goal || "pay");
+    confidence: { level: ["Low", "Medium", "High"][level], docs, coreMissing: notDone }, next: nextDocs, open, alternatives, coverage, sites: siteInfo, contracts, field: C.fieldLevers(res, project, cfg), ev: evs, sector: psector, labels: LBL, routes: C.PLAN_ROUTES, tools: C.PLAN_TOOLS }, cfg.goal || prof.goal || "pay");
 };
 
 C.planMonth = (ym) => monthName(ym);
@@ -1052,6 +1134,8 @@ C.planText = function (plan, view = "customer") {
   if (I) {
     L.push("", `Plan confidence: ${plan.confidence.level}.${plan.confidence.docs.length ? " Raised by: " + plan.confidence.docs.join("; ") + "." : ""}`);
     plan.combined.forEach((c) => L.push(`  ${c.site}: standalone sum ${moneyR(c.sumStandalone)}, combined ${moneyR(c.saving)}, overlap removed ${moneyR(c.overlap)}${c.error ? " — " + c.error : ""}`));
+    if (plan.field && plan.field.length) { L.push("", "Possible opportunities off the books (field playbook; not in the plan's totals, unconfirmed until a deal confirms them):");
+      plan.field.forEach((f) => { L.push(`  - ${f.title} (${f.site}): ${f.facts.join("; ")}.${C.fieldValue(f.value)}`, "    Game plan:", ...f.steps.map((x, i) => `      ${i + 1}. ${x}`), `    Source: ${f.source}. Status: ${f.status}.`); }); }
     if (plan.open.length) { L.push("", "Not placed yet (needs information):"); plan.open.forEach((x) => { L.push(`  - ${x.title} (${x.site})${x.value ? `, up to ${moneyR(x.value)}/yr` : ""}: needs ${x.need || "investigation"}`);
       if (x.battery) L.push(...C.batteryLines(x.battery).map((y) => "    " + y)); }); }
     plan.groups.nopay.filter((x) => x.battery).forEach((x) => L.push("", `${x.site}:`, ...C.batteryLines(x.battery).map((y) => "  " + y)));

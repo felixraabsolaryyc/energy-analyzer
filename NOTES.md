@@ -36,6 +36,13 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 - **Dec 16: names that were already in the original live page were removed** (Development tab, code comments, the solar cost benchmark). Case codes used instead: **A** = two-site Calgary D310 test against onBuild, **B** = multi-site recreation facility, **C** = FortisAlberta Rate 61 engine check, **Q1** = rooftop solar installer quote, **R1** as above. The mapping is in `private/cases/case_codes.md`.
 - The first commit (`f0ab76b`) still has the original page, with those names, in its history. Squash it before pushing anywhere others can read.
 
+## Field playbook: possible opportunities off the books (`C.FIELD_PLAYBOOK`, `C.fieldLevers`, `C.FIELD_RULES` in `src/strategy_v2.js`)
+- Felix (Dec 18): "successful business is also off the books sometimes", and onBuild finds options the analyzer ruled out. Example from onBuild: a meter with no noticeable use can be bought out for a small fee or removed free.
+- Each lever: detected from data the tool already has; shows what is at stake (CALCULATED from the tariff engine where possible, or "every 1¢/kWh is worth $X/yr"); a game plan (who to call, what to ask); its source and status.
+- Never in the plan's totals. Internal view, internal report appendix and internal plan text only (open questions stay out of the customer view).
+- Levers so far: low-use meter, site not on the retail contract, contract volume mismatch, long contract (ask before it ends), billed demand set by an old peak.
+- **Adding a lesson:** add an entry to `C.FIELD_PLAYBOOK` (title, source = who told us and when, status), its detection in `C.fieldLevers`, and tests in plan_check. When a lever works on a real deal, change its status to "confirmed (J-code, date)".
+
 ## The finished page on GitHub
 - Since Dec 18, `dist/index.html` is committed with every update, so there is always a ready-to-open copy (download it from GitHub and double-click). Only synthetic demo data can be in it: `build.py` refuses to write the page if a name or identifier from `private/names.txt` / `private/markers.txt`, or a HUF record, would be in it.
 - Always run `python3 build.py` before committing so the page matches the source.

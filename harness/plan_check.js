@@ -209,4 +209,24 @@ const moneyR=(x)=>`$${Math.round(x).toLocaleString("en-CA")}`;
 }
 { ok(C.staleRates('2026-12-17').length===0 && C.staleRates('2027-02-01').some(r=>/Solar Club/.test(r.what)), 'rates: Solar Club flagged once 30 days pass since its check');
   ok(C.SOLAR_CLUB.hi===0.40 && C.SOLAR_CLUB.lo===0.0545, 'rates: Solar Club 40.00¢ / 5.45¢ as on solarclub.ca 2026-12-17'); }
+
+// ---- field playbook: off-the-books levers, internal only, never in the totals
+{ const p=L.demoProject(ctx), r=L.run(ctx,p), pl=C.plan(r,p,{today:'2026-12-18'});
+  const fr=pl.field.find(f=>f.lever==='ratchet_relief'&&/Foods/.test(f.site)), rp=r.sites.find(s=>/Foods/.test(s.site.name)).ratchetPrem.total;
+  ok(fr && Math.abs(fr.value.v-rp)<1e-6, 'field: ratchet lever carries the engine\'s ratchet premium');
+  ok(!pl.field.some(f=>f.lever==='idle_meter'), 'field: no low-use flag when every site is above 5% of the largest');
+  const cu=C.planText(pl,'customer'), it=C.planText(pl,'internal'), rc=C.planReport(pl,'customer',{project:'x'}), ri=C.planReport(pl,'internal',{project:'x'});
+  ok(!/off the books|Game plan|playbook|Status: unconfirmed/.test(cu+rc), 'field: nothing from the playbook in the customer view or report');
+  ok(/Possible opportunities off the books/.test(it) && /Possible opportunities off the books/.test(ri) && /Game plan:/.test(it), 'field: playbook and game plan in the internal view and report');
+  const p0=L.demoProject(ctx), pl0=C.plan(L.run(ctx,p0),p0,{today:'2026-12-18'}); ok(Math.abs(pl0.total.saving-pl.total.saving)<1e-9, 'field: plan totals unchanged by the playbook');
+  const p2=L.demoProject(ctx), f=p2.sites[0]; f.contractInfo={accounts_listed:f.siteCode,planned_volume_kwh:300000,term_end:'2028-03-31',exit_fee:5000};
+  p2.sites[1].siteCode='0031000999999'; const r2=L.run(ctx,p2), pl2=C.plan(r2,p2,{fieldRules:{idleShare:0.1},today:'2026-12-18'}), ids=pl2.field.map(x=>x.lever+':'+x.site.split(' ')[0]);
+  ['volume_mismatch:Foods','contract_far:Foods','not_on_contract:Maple','idle_meter:Prairie','idle_meter:County'].forEach(k=>ok(ids.includes(k), 'field: lever detected '+k));
+  const pr=pl2.field.find(x=>x.lever==='idle_meter'&&/Prairie/.test(x.site)), ch=C.fieldCharges(r2.sites.find(s=>/Prairie/.test(s.site.name)));
+  ok(pr.value.v===ch.all && ch.fixed>0 && ch.fixed<ch.all, 'field: low-use meter valued at its delivery charges, fixed part shown');
+  f.contractInfo.volume_band_min_pct=80; f.contractInfo.volume_band_max_pct=150; const pl3=C.plan(L.run(ctx,p2),p2,{today:'2026-12-18'});
+  ok(!pl3.field.some(x=>x.lever==='volume_mismatch'), 'field: use inside the contract\'s volume band is not flagged');
+  f.contractInfo.term_end='2027-03-31'; const pl4=C.plan(L.run(ctx,p2),p2,{today:'2026-12-18'}); ok(!pl4.field.some(x=>x.lever==='contract_far'), 'field: a contract ending within 12 months is left to the renewal item');
+  const p5=L.demoProject(ctx); p5.sites=p5.sites.slice(2,3); const pl5=C.plan(L.run(ctx,p5),p5,{fieldRules:{idleShare:1}}); ok(!pl5.field.some(x=>x.lever==='idle_meter'), 'field: the only meter on an account is never flagged for removal');
+}
 console.log(`${checks} checks, ${fails} failed`); process.exit(fails?1:0);
