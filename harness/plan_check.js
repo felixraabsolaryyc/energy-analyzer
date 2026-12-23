@@ -229,4 +229,15 @@ const moneyR=(x)=>`$${Math.round(x).toLocaleString("en-CA")}`;
   f.contractInfo.term_end='2027-03-31'; const pl4=C.plan(L.run(ctx,p2),p2,{today:'2026-12-18'}); ok(!pl4.field.some(x=>x.lever==='contract_far'), 'field: a contract ending within 12 months is left to the renewal item');
   const p5=L.demoProject(ctx); p5.sites=p5.sites.slice(2,3); const pl5=C.plan(L.run(ctx,p5),p5,{fieldRules:{idleShare:1}}); ok(!pl5.field.some(x=>x.lever==='idle_meter'), 'field: the only meter on an account is never flagged for removal');
 }
+
+{ // tariff data: no overlapping rows; ENMAX 2027 rates start Jan 1 2027 (AUC Decision 31049-D01-2026)
+  const src=fs.readFileSync(path.join(__dirname,'..','src','tariff_data.js'),'utf8'), T=JSON.parse(src.slice(src.indexOf('{'),src.lastIndexOf('}')+1));
+  const g={}; T.components.forEach(c=>{const k=[c.p,c.rc,c.key,c.cond].join('|'); (g[k]=g[k]||[]).push(c);});
+  let over=[]; Object.entries(g).forEach(([k,a])=>{a.sort((x,y)=>x.start<y.start?-1:1); for(let i=1;i<a.length;i++){const pe=a[i-1].end; if(pe===null||pe>a[i].start) over.push(k+' '+a[i].start);}});
+  ok(over.length===0, 'tariff data: no two rows for the same charge overlap in time '+over.slice(0,5).join('; '));
+  const at=(rc,key,d)=>T.components.filter(c=>c.p==='ENMAX Power'&&c.rc===rc&&c.key===key&&!c.cond&&c.start<=d&&(c.end===null||d<c.end)).map(c=>c.rate);
+  ok(at('D300','service','2027-01-15').join()==='9.678165' && at('D300','service','2026-12-15').join()==='9.644493', 'tariff data: ENMAX D300 service charge 2026 vs 2027');
+  ok(at('D310','trans_demand','2027-02-01').join()==='0.299709' && at('D200','tac_quarterly_rider','2027-01-15').join()==='0.000861' && at('D300','tac_deferral_rider','2027-06-01').join()==='0.003252', 'tariff data: ENMAX 2027 transmission demand, Q1 quarterly rider, deferral rider');
+  ok(T.components.filter(c=>c.src==='ENMAX_DT_2027_JAN'||c.src==='AUC_ENMAX_QTAC_Q1_2027').every(c=>T.sources.some(s=>s.source_key===c.src)), 'tariff data: every 2027 ENMAX row has its source');
+}
 console.log(`${checks} checks, ${fails} failed`); process.exit(fails?1:0);

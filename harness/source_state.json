@@ -96,7 +96,7 @@
    "https://assets.enmax.com/api/public/content/a528e7a2f65e443f8c017d48b467f0d4": "DT rate schedule effective Oct 1, 2017"
   },
   "url": "https://www.enmax.com/tariffs",
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
@@ -185,10 +185,15 @@
    "https://www.fortisalberta.com/docs/default-source/default-document-library/oct-1-2025-rates-options-and-riders-schedules.pdf": "Oct 1, 2017, Rates, Options, and Riders Schedules",
    "https://www.fortisalberta.com/docs/default-source/default-document-library/jul-1-2017-rates-options-and-riders-schedules.pdf": "Jul 1, 2017, Rates, Options, and Riders Schedules",
    "https://www.fortisalberta.com/docs/default-source/default-document-library/apr-1-2017-rates-options-and-riders-schedules.pdf": "Apr 1, 2017, Rates, Options, and Riders Schedules",
-   "https://www.fortisalberta.com/docs/default-source/default-document-library/jan-1-2017-rates-options-and-riders-schedules.pdf": "Jan 1, 2017, Rates, Options, and Riders Schedules"
+   "https://www.fortisalberta.com/docs/default-source/default-document-library/jan-1-2017-rates-options-and-riders-schedules.pdf": "Jan 1, 2017, Rates, Options, and Riders Schedules",
+   "https://www.fortisalberta.com/docs/default-source/default-document-library/rates-options-and-riders-schedules-effective-october1-2026.pdf": "Rates Options and Riders Schedules, Effective Oct. 1, 2026",
+   "https://www.fortisalberta.com/docs/default-source/default-document-library/rates-options-and-riders-schedules-effective-july1-2026.pdf": "Rates Options and Riders Schedules, Effective July 1, 2026",
+   "https://www.fortisalberta.com/docs/default-source/default-document-library/rates-options-and-riders-schedules-effective-may-1-2026.pdf": "Rates Options and Riders Schedules, Effective May 1, 2026",
+   "https://www.fortisalberta.com/docs/default-source/default-document-library/rates-options-and-riders-schedules-effective-april-1-2026.pdf": "Rates Options and Riders Schedules, Effective April 1, 2026",
+   "https://www.fortisalberta.com/docs/default-source/default-document-library/2026-rates-options-and-riders-schedules.pdf": "Rates Options and Riders Schedules, Effective Jan. 1, 2026"
   },
   "url": "https://www.fortisalberta.com/customer-service/rates-and-billing/rates-options-and-riders",
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
@@ -303,31 +308,31 @@
   "figs": [],
   "titles": {},
   "url": "https://www.epcor.com/ca/en/ab/edmonton/account/rates/special-fees-charges/electricity-tariffs.html",
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
  "auc_enmax_rate_schedule": {
-  "sha": "8f2705b8117c5159cad997afef3489c76be9d926f1ee403bdcadcf15149ba1f4",
-  "bytes": 463111,
+  "sha": "47ee44f14f519e2ea7ada50b8b40b73becb1d0f97ba7b0f6e684e6a507cfc5c1",
+  "bytes": 779086,
   "url": "https://media.auc.ab.ca/prd-wp-uploads/Shared%20Documents/Rates/ENMAXPower-RateSchedule.pdf",
-  "lastChecked": "2026-12-17",
-  "lastChanged": "2026-12-17",
+  "lastChecked": "2026-12-23",
+  "lastChanged": "2026-12-23",
   "firstSeen": "2026-12-17"
  },
  "auc_enmax_tx_rider": {
-  "sha": "1af1f31a00e8d1f4ada78f6192ad59aecdcee245718059198977016597ab8e79",
-  "bytes": 320926,
+  "sha": "df2a95508ce289079240c5e5d27c042acaaeccf1e95dc20d3662e649e02de926",
+  "bytes": 313682,
   "url": "https://media.auc.ab.ca/prd-wp-uploads/Shared%20Documents/Rates/ENMAXQuarterlyTransmissionRider.pdf",
-  "lastChecked": "2026-12-17",
-  "lastChanged": "2026-12-17",
+  "lastChecked": "2026-12-23",
+  "lastChanged": "2026-12-23",
   "firstSeen": "2026-12-17"
  },
  "atco_price_schedules_2026": {
   "sha": "778e68bb68eb0d75c7fb47c4109b3967eaf7406489dd927c789ebd30dd73f7d3",
   "bytes": 1291316,
   "url": "https://electric.atco.com/content/dam/atco-electric-website/en-ca/assets/understanding-rates/2026-01-01-atco-electric-price-schedules.pdf",
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
@@ -335,28 +340,28 @@
   "sha": "c1fe3201051f1c1cc6a0eb09d41aedde25f2fd91a20ad74ca9a325f0d3ead393",
   "bytes": 113116,
   "url": "https://electric.atco.com/content/dam/atco-electric-website/en-ca/assets/understanding-rates/2026-07-01-rider-s.pdf",
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
  "atco_rider_s_2026q4": {
   "url": "https://electric.atco.com/content/dam/atco-electric-website/en-ca/assets/understanding-rates/2026-10-01-rider-s.pdf",
   "published": false,
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
  "atco_rider_s_2027q1": {
   "url": "https://electric.atco.com/content/dam/atco-electric-website/en-ca/assets/understanding-rates/2027-01-01-rider-s.pdf",
   "published": false,
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
  "atco_price_schedules_2027": {
   "url": "https://electric.atco.com/content/dam/atco-electric-website/en-ca/assets/understanding-rates/2027-01-01-atco-electric-price-schedules.pdf",
   "published": false,
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
@@ -374,7 +379,7 @@
    "https://kings-printer.alberta.ca/documents/Regs/2003_159.pdf": "Electric Utilities Act - Billing Regulation, 2023"
   },
   "url": "https://www.calgary.ca/LAF",
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
@@ -412,7 +417,7 @@
    "https://www.aeso.ca/download/listedfiles/2020-Annual-Market-Stats-FINAL.pdf": "2020 annual market statistics"
   },
   "url": "https://www.aeso.ca/market/market-and-system-reporting/annual-market-statistic-reports/",
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
@@ -427,7 +432,7 @@
   ],
   "titles": {},
   "url": "https://solarclub.ca/",
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
@@ -440,7 +445,7 @@
   ],
   "titles": {},
   "url": "https://solarclub.ca/energy-marketer/spotpower/",
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
@@ -459,7 +464,7 @@
    "https://www.canada.ca/content/dam/eccc/documents/pdf/climate-change/ghg-offset/indigenous-toolkit/The%20Carbon%20Essentials_EN-A.pdf": "compliance market"
   },
   "url": "https://solarclub.ca/faq/",
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
@@ -470,7 +475,7 @@
   ],
   "titles": {},
   "url": "https://www.reddeer.ca/city-services/electric-light-and-power/understanding-your-electricity-bill-and-meter/delivery-rates-and-charges/",
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
@@ -499,7 +504,7 @@
    "https://www.reddeer.ca/media/reddeerca/city-services/electric-light-and-power/Electric-Utility-Bylaw-3273-2000---Schedule-%E2%80%99G%E2%80%99---Effective-September-2025.pdf": "Electric Utility Bylaw 3273/2000 - Schedule 'G' - Effective September 2025 (pdf)"
   },
   "url": "https://www.reddeer.ca/city-services/electric-light-and-power/understanding-your-electricity-bill-and-meter/tariff-schedules/",
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
@@ -512,7 +517,7 @@
    "https://www.lethbridge.ca/media/pckj4114/bylaw-6364-electric-distribution-tariff-consolidated.pdf": "Download Electric Distribution Tariff Bylaw"
   },
   "url": "https://www.lethbridge.ca/media-manager/media-pages/bylaws/electric-distribution-tariff-bylaw",
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  },
@@ -520,7 +525,7 @@
   "sha": "2046b975093b4c5ac6877b2fdbaadd880a9beaf0c62ed3353f282ee3ee483cb6",
   "bytes": 3529029,
   "url": "https://www.medicinehat.ca/media/vhua0uvl/2026-utility-rate-brochure.pdf",
-  "lastChecked": "2026-12-17",
+  "lastChecked": "2026-12-23",
   "lastChanged": "2026-12-17",
   "firstSeen": "2026-12-17"
  }
