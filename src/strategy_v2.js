@@ -777,12 +777,46 @@ C.FIELD_RULES = {
   contractFar: 366,    // a fixed price ending more than 12 months out (days): the renewal item doesn't cover it, the playbook does
 };
 C.FIELD_PLAYBOOK = [
-  { id: "idle_meter", title: "Remove or consolidate a low-use meter", source: "onBuild, as told by Felix (Dec 2026): a meter with no noticeable use can be bought out for a small fee or removed free; the utility doesn't raise it", status: "unconfirmed", added: "2026-12-18" },
-  { id: "not_on_contract", title: "Site not on the retail contract", source: "J1 review (Dec 2026): one site was missing from the account's retail contract; such a site may be billed at a default or different rate", status: "unconfirmed", added: "2026-12-18" },
-  { id: "volume_mismatch", title: "Contract volume doesn't match actual use", source: "J1 review (Dec 2026): contracted volumes far from actual use; proposed by Claude as grounds to ask the retailer to re-plan", status: "unconfirmed", added: "2026-12-18" },
-  { id: "contract_far", title: "Contract isn't a wall: ask before it ends", source: "Felix (Dec 2026), from deals with onBuild: a contract end date is where the conversation starts, not a reason to stop", status: "unconfirmed", added: "2026-12-18" },
-  { id: "ratchet_relief", title: "Billed demand set by an old peak", source: "Proposed by Claude (Dec 2026), to test with the WSP: no published rule found for resetting a ratchet on request", status: "unconfirmed", added: "2026-12-18" },
+  { id: "idle_meter", title: "Remove or consolidate a low-use meter", source: "onBuild, as told by Felix (Dec 2026): a meter with no noticeable use can be bought out for a small fee or removed free; the utility doesn't raise it. Tariff rules read Dec 23, 2026 (see the rules line)", status: "removal documented for ENMAX, FortisAlberta, EPCOR and ATCO; free removal confirmed in the fee schedules of ENMAX and EPCOR, an exit charge may still apply where investment is unrecovered; not yet tested on a deal", added: "2026-12-18" },
+  { id: "not_on_contract", title: "Site not on the retail contract", source: "J1 review (Dec 2026): one site was missing from the account's retail contract; such a site may be billed at a default or different rate. Retail contracts are not set by the AUC; nothing in the tariffs governs this (Dec 23, 2026)", status: "unconfirmed", added: "2026-12-18" },
+  { id: "volume_mismatch", title: "Contract volume doesn't match actual use", source: "J1 review (Dec 2026): contracted volumes far from actual use; proposed by Claude as grounds to ask the retailer to re-plan. Governed by the contract only", status: "unconfirmed", added: "2026-12-18" },
+  { id: "contract_far", title: "Contract isn't a wall: ask before it ends", source: "Felix (Dec 2026), from deals with onBuild: a contract end date is where the conversation starts, not a reason to stop. Governed by the contract only", status: "unconfirmed", added: "2026-12-18" },
+  { id: "ratchet_relief", title: "Billed demand set by an old peak", source: "Proposed by Claude (Dec 2026). Tariff rules read Dec 23, 2026: no WSP resets a ratchet on request; each has narrow waivers and a paid route to lower contract demand (see the rules line)", status: "rules documented; narrow, test with the WSP", added: "2026-12-18" },
+  { id: "billing_error", title: "Invoice doesn't match the tariff: claim a correction", source: "Tariff rules read Dec 23, 2026: every WSP corrects billing errors, with different look-back limits (see the rules line)", status: "look-back limits documented; the discrepancy itself is unconfirmed until the WSP agrees", added: "2026-12-23" },
 ];
+/** What the WSPs' own approved documents say, per lever (read Dec 23, 2026). Quoted or close paraphrase, with the clause.
+ *  ENMAX: Customer T&Cs eff. Jan 1, 2025 and Fee Schedule eff. Jan 1, 2025 (AUC copies; ENMAX's own current copies were not reachable),
+ *  Retailer T&Cs eff. Jan 1, 2024. FortisAlberta: Customer T&Cs eff. Jan 1, 2026; Rates, Options and Riders (Oct 1, 2026); Fee Schedule 2026.
+ *  EPCOR: DAS T&Cs eff. Jan 1, 2026; DCS T&Cs and Tariff Policies eff. Aug 1, 2026; DAS tariff 2026 (interim).
+ *  ATCO Electric: Customer T&Cs, Price Schedules, Supplementary Service Charges, all eff. Jan 1, 2026 (AUC Decision 30300-D01-2025). */
+C.FIELD_RULEBOOK = {
+  idle_meter: {
+    "ENMAX": "Permanent de-energization: no charge, arranged through the retailer (Fee Schedule item 4; T&Cs s.8.2), but ENMAX may charge the unrecovered portion of its investment (s.8.2). Charges continue until the site is permanently de-energized (s.8.3); temporarily de-energized sites keep paying all charges (s.8.12); 18 months de-energized counts as permanent (s.8.1). Re-energizing costs $163/hour (Fee Schedule item 2)",
+    "FortisAlberta": "Disconnection is requested by the retailer (T&Cs s.10.1). De-energized with facilities left in place, a site pays Idle Service Charges, i.e. its minimum distribution and transmission charges (s.10.1.2; Option C). Permanent disconnection finalizes billing (s.10.1.4) but may bring a Distribution Customer Exit Charge: buy-down if inside the investment term, payment in lieu of notice, less salvage (s.7.5). No removal fee in the 2026 Fee Schedule",
+    "EPCOR": "De-energize service and remove meter and service are both listed as No Charge (DAS tariff fee table, MDOS-3-1 and MDOS-5-1), requested through the retailer (DAS T&Cs s.7.1-7.2). Permanent disconnection finalizes billing; facilities may be removed at the customer's cost under the exit charge (net book value plus salvage cost less salvage value; DCS T&Cs s.11.1.2, s.12.1)",
+    "ATCO Electric": "Disconnection is requested by the retailer (T&Cs Art. 14). Idle (Option F) still pays the customer charge plus distribution and transmission demand charges; reconnecting within 12 months back-bills the minimum charge (s.14.1.1). Permanent termination: 30 days' notice and exit costs = buy-down less salvage value plus salvage costs (s.15.1)",
+  },
+  ratchet_relief: {
+    "ENMAX": "Ratchet = 90% of the highest kVA in 365 days (rate schedule). Only waiver: a peak caused by equipment restarting together after an outage within ENMAX's control, requested in writing within 90 days to trac@enmax.com, at ENMAX's discretion (Retailer T&Cs s.6.9). Minimum Contract Demand can be reduced by repaying part of the investment (Customer T&Cs s.14.9)",
+    "FortisAlberta": "Rate 61 ratchet = 85% of the 12-month peak (Rates, Options and Riders). Contract Minimum Demand can be lowered by a Review of Minimum letter: 1 month of notice per 30 kW, once a year, possibly a buy-down; if payment in lieu of notice is made, 'demand ratchet history is reduced correspondingly' (T&Cs s.7.3.2)",
+    "EPCOR": "Ratchet = 85% of the 12-month peak (DAS tariff; transmission 90%). Ratchets are not reset for a change of customer; reset only for commissioning, repair and maintenance, load restoration, emergency, force majeure or dispatch, with evidence (Tariff Policies Sch. C); request within 90 days to retcomm@epcor.com (DCS T&Cs s.10.6). Service requirements can be lowered once a year, not in the first year, with a buy-down (s.10.4.2)",
+    "ATCO Electric": "Ratchet = 85% of the 12-month peak (D31, D41; D21 above 150 kW). Waivers for investment in demand-management equipment (strict criteria) and for peaks caused by an ATCO outage or catastrophe (T&Cs s.11.7). Contract demand can be lowered for a buy-down amount (s.13.1.2)",
+  },
+  billing_error: {
+    "ENMAX": "Errors are corrected back 24 months from when found or raised by the customer, both ways, no interest (Customer T&Cs s.4.9). A cheaper rate the site qualified for but wasn't on is not refunded for the past (s.4.6). Faulty meter: 3 months unless the cause's date is known (Retailer T&Cs s.4.8). Meter test $225-$287, refunded if the meter is wrong",
+    "FortisAlberta": "Overcharges for meter-read or clerical errors refunded up to 8 years, undercharges back-billed up to 11 months (T&Cs s.11.8). Faulty metering: 3 months, at most 1 year (s.9.11). Meter test $158, refunded if the meter is faulty. The refund goes to the retailer, which credits the customer",
+    "EPCOR": "Meter-read, calculation, rate-application or clerical errors: overcharges refunded up to 8 years, undercharges up to 11 months, no interest (DAS T&Cs s.6.8). A retailer may dispute only bills from the last 12 months (s.6.6), so raise it quickly. Faulty metering: 3 months, at most 1 year (s.9.6)",
+    "ATCO Electric": "Meter-read, calculation, rate-application or clerical errors: overcharges refunded 'forthwith' (no limit stated), undercharges back-billed up to 2 years (T&Cs s.11.6.1). A cheaper price schedule not requested is not refunded for the past (s.4.9(a)). Dispute fee $200-$432 if ATCO was not at fault",
+  },
+  rate_change: {
+    "ENMAX": "Request in writing (through the retailer or to ENMAX); one rate change per 12 months unless ownership or occupancy changes; not backdated (Customer T&Cs s.4.6). ENMAX says it will do its best to apply the most favourable rate (s.4.5)",
+    "FortisAlberta": "A customer-requested change is made no more than once in 12 months; the rate is set from Operating Demand (T&Cs s.11.2)",
+    "EPCOR": "One rate change in 12 months unless occupancy or ownership changes; a customer contribution may be required (DAS T&Cs s.6.2; DCS T&Cs s.10.2)",
+    "ATCO Electric": "Written request; effective the next full billing period; once in 12 months unless service needs change; not backdated (T&Cs s.4.9)",
+  },
+};
+C.fieldRule = (lever, wsp) => { const b = C.FIELD_RULEBOOK[lever]; if (!b) return null; const k = wsp === "ENMAX Power" ? "ENMAX" : (C.provOf(wsp) || {}).short;
+  return b[k] ? { wsp: k, text: b[k] } : { wsp: k || wsp || "this WSP", text: "No rule on file for this WSP: ask it directly" }; };
 const fieldDays = (per) => { const m = String(per || "").match(/(\d{4}-\d{2}-\d{2})\s*→\s*(\d{4}-\d{2}-\d{2})/); return m ? (Date.parse(m[2]) - Date.parse(m[1])) / 86400000 + 1 : null; };
 /** Yearly delivery charges from a site's bill lines: all, and those charged whatever the use (per day, per month, billing demand). */
 C.fieldCharges = function (sr) {
@@ -796,7 +830,7 @@ C.fieldValue = (v) => !v ? "" : v.sens ? ` Every 1¢/kWh on its energy price is 
 C.fieldLevers = function (res, project, cfg = {}) {
   const R = { ...C.FIELD_RULES, ...(cfg.fieldRules || {}) }, P = Object.fromEntries(C.FIELD_PLAYBOOK.map((x) => [x.id, x]));
   const now = cfg.today ? Date.parse(cfg.today) : Date.now(), out = [], all = res.sites || [];
-  const hit = (id, sr, x) => out.push({ lever: id, title: P[id].title, source: P[id].source, status: P[id].status, site: sr.site.name, siteId: sr.site.id, ...x });
+  const hit = (id, sr, x) => out.push({ lever: id, title: P[id].title, source: P[id].source, status: P[id].status, site: sr.site.name, siteId: sr.site.id, rules: C.fieldRule(id, sr.site.wsp), ...x });
   const kwhOf = (sr) => sr.cons && ok(sr.cons.annualKwh) ? sr.cons.annualKwh : null, kmax = Math.max(0, ...all.map(kwhOf).filter(ok));
   const contracts = all.map((sr) => sr.site.contractInfo).filter((c) => c && c.accounts_listed);
   for (const sr of all) {
@@ -806,7 +840,7 @@ C.fieldLevers = function (res, project, cfg = {}) {
       facts: [`about ${Math.round(kwh).toLocaleString("en-CA")} kWh a year [MEASURED], ${Math.round(kwh / kmax * 100)}% of the largest site on this account`],
       value: ch ? { v: ch.all, label: "CALCULATED", basis: `the site's delivery charges a year, ${moneyR(ch.fixed)} of them charged whatever the use (tariff engine, ${Math.round(ch.days)} days of bills)` } : null,
       steps: ["Ask the customer what this meter still feeds and whether it's needed (gate, sign, shed, vacant unit).",
-        `Call ${wsp}: what does it cost to remove or de-energize this site, and is it free for a meter with almost no use?`,
+        `Ask the retailer to request permanent removal from ${wsp}, and ask ${wsp} in writing for any exit charge or unrecovered investment first. A temporary de-energization doesn't stop the fixed charges at most WSPs (see the rules).`,
         ci.account_change_terms ? `Retail contract, removing a site: "${ci.account_change_terms}". Confirm with the retailer in writing.` : "Check the retail contract's clause for removing a site, and confirm with the retailer in writing.",
         "If the load is still needed, price moving it onto another meter on the same property (electrician quote)."] });
     // 2. site missing from another site's contract list
@@ -834,14 +868,24 @@ C.fieldLevers = function (res, project, cfg = {}) {
       steps: ["Get one or two current offers for the same sites (fixed and variable).",
         "Ask the retailer what it would take to re-price now: blend-and-extend, early renewal, or releasing sites.",
         ok(ci.exit_fee) ? "Compare the exit fee with the saving over the remaining term at the best offer." : "Get the exit terms in writing and compare them with the saving over the remaining term."] });
+    // 6. invoice vs tariff: a reconciled invoice billed more than the tariff allows
+    const over = (sr.recon || []).filter((r) => r && r.ok).map((r) => ({ r, rows: (r.rows || []).filter((x) => /DISCREPANCY/.test(x.flag || "") && ok(x.variance) && x.variance > 0), rc: (r.checks || []).find((c) => c.check === "Rate code" && /MISMATCH/.test(c.flag || "")) })).filter((x) => x.rows.length || x.rc);
+    if (over.length) { const amt = over.reduce((a, x) => a + x.rows.reduce((b, y) => b + y.variance, 0), 0);
+      hit("billing_error", sr, {
+        facts: over.map((x) => `invoice ${x.r.period}: ${x.rows.map((y) => `${y.category} billed ${moneyR(y.invoice)} vs ${moneyR(y.calc)} by the tariff`).concat(x.rc ? [`rate code on the invoice ${x.rc.invoice} vs ${x.rc.analysis} on file`] : []).join("; ")}`),
+        value: amt > 0 ? { v: amt, per: "on the invoices reconciled", label: "CALCULATED", basis: "invoice minus our rebuilt bill on the flagged lines; potential, not a confirmed error" } : null,
+        steps: ["Check the invoice lines and our inputs first (rate code, meter multiplier, billing days, demand): most differences are input errors.",
+          `If it holds, ask the retailer to raise a billing dispute with ${wsp} for every affected bill within the look-back limit (see the rules); get more invoices to size it.`,
+          "Correct the rate or multiplier going forward, and get the refund in writing."] }); }
     // 5. billed demand above actual peaks (ratchet)
     const rp = sr.ratchetPrem && ok(sr.ratchetPrem.total) ? sr.ratchetPrem.total : 0;
     if (rp >= (C.PLAN_RULES.minAnnual || 100)) { const last = sr.ratchetPrem.rows[sr.ratchetPrem.rows.length - 1];
       hit("ratchet_relief", sr, {
         facts: [`billed demand above metered demand in ${sr.ratchetPrem.rows.length} billing period${sr.ratchetPrem.rows.length > 1 ? "s" : ""}${last ? `; latest ${Math.round(last.billing)} vs ${Math.round(last.metered)} ${sr.ratchetPrem.unit || "kVA"} (${last.source})` : ""}`],
         value: { v: rp, per: "over the bills on file", label: "CALCULATED", basis: "what the ratchet cost above actual demand (tariff engine); overlaps with preventing spikes, so not added to it" },
-        steps: [`Ask ${wsp} whether billing demand can be reviewed or reset: has the site changed (equipment removed, process ended)?`,
-          "If the old peak was a one-off (start-up, fault, testing), say so with the date and ask for it in writing.",
+        steps: ["Find the date and cause of the peak that sets the ratchet; it drops out 12 months (ENMAX: 365 days) after it was metered.",
+          `If the cause is one ${wsp} accepts (see the rules: outage restart, commissioning, maintenance, emergency), ask the retailer to file the waiver request at once: most have a 90-day limit.`,
+          "If the site's load is permanently lower, price lowering the contract or minimum demand (a buy-down may apply) against the ratchet cost left to run.",
           "Keep the spike-prevention measure regardless: it stops the next ratchet."] }); }
   }
   return out;
@@ -893,7 +937,7 @@ C.plan = function (res, project, cfg = {}) {
         add(o, { group: "free", values: vals, cost: { v: 0, label: LBL.C, note: "No equipment" }, payback: null, fullFrom: ff, confidence: cf,
           routes: [{ id: "performance", fit: "best", detail: "Paperwork or operating change; can be offered with no upfront cost and paid from the saving." }],
           what: tool === 1 ? `Change the rate class (${(chosen && chosen.combine.rate) || ""}) with ${C.shortName ? C.shortName(site.wsp) : site.wsp}` : tool === 2 ? "Keep the short spikes from happening: stagger or schedule the loads that cause them" : o.title,
-          partner: o.approvals || "", watch: [...(o.watch || []), ...(o.dependsOn ? [`Needs: ${(opps.find((x) => x.key === o.dependsOn) || {}).title}`] : [])], risk: o.risk || "", notes: o.notes || [], next: o.next || "" });
+          partner: o.approvals || "", watch: [...(o.watch || []), ...(tool === 1 && C.fieldRule("rate_change", site.wsp) && !/^No rule/.test(C.fieldRule("rate_change", site.wsp).text) ? [`Rate change rules (${C.fieldRule("rate_change", site.wsp).wsp}): ${C.fieldRule("rate_change", site.wsp).text}.`] : []), ...(o.dependsOn ? [`Needs: ${(opps.find((x) => x.key === o.dependsOn) || {}).title}`] : [])], risk: o.risk || "", notes: o.notes || [], next: o.next || "" });
         continue;
       }
       // equipment
@@ -1135,7 +1179,7 @@ C.planText = function (plan, view = "customer") {
     L.push("", `Plan confidence: ${plan.confidence.level}.${plan.confidence.docs.length ? " Raised by: " + plan.confidence.docs.join("; ") + "." : ""}`);
     plan.combined.forEach((c) => L.push(`  ${c.site}: standalone sum ${moneyR(c.sumStandalone)}, combined ${moneyR(c.saving)}, overlap removed ${moneyR(c.overlap)}${c.error ? " — " + c.error : ""}`));
     if (plan.field && plan.field.length) { L.push("", "Possible opportunities off the books (field playbook; not in the plan's totals, unconfirmed until a deal confirms them):");
-      plan.field.forEach((f) => { L.push(`  - ${f.title} (${f.site}): ${f.facts.join("; ")}.${C.fieldValue(f.value)}`, "    Game plan:", ...f.steps.map((x, i) => `      ${i + 1}. ${x}`), `    Source: ${f.source}. Status: ${f.status}.`); }); }
+      plan.field.forEach((f) => { L.push(`  - ${f.title} (${f.site}): ${f.facts.join("; ")}.${C.fieldValue(f.value)}`, "    Game plan:", ...f.steps.map((x, i) => `      ${i + 1}. ${x}`), ...(f.rules ? [`    Rules (${f.rules.wsp}): ${f.rules.text}.`] : []), `    Source: ${f.source}. Status: ${f.status}.`); }); }
     if (plan.open.length) { L.push("", "Not placed yet (needs information):"); plan.open.forEach((x) => { L.push(`  - ${x.title} (${x.site})${x.value ? `, up to ${moneyR(x.value)}/yr` : ""}: needs ${x.need || "investigation"}`);
       if (x.battery) L.push(...C.batteryLines(x.battery).map((y) => "    " + y)); }); }
     plan.groups.nopay.filter((x) => x.battery).forEach((x) => L.push("", `${x.site}:`, ...C.batteryLines(x.battery).map((y) => "  " + y)));

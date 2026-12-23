@@ -40,8 +40,21 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 - Felix (Dec 18): "successful business is also off the books sometimes", and onBuild finds options the analyzer ruled out. Example from onBuild: a meter with no noticeable use can be bought out for a small fee or removed free.
 - Each lever: detected from data the tool already has; shows what is at stake (CALCULATED from the tariff engine where possible, or "every 1¢/kWh is worth $X/yr"); a game plan (who to call, what to ask); its source and status.
 - Never in the plan's totals. Internal view, internal report appendix and internal plan text only (open questions stay out of the customer view).
-- Levers so far: low-use meter, site not on the retail contract, contract volume mismatch, long contract (ask before it ends), billed demand set by an old peak.
+- Levers so far: low-use meter, site not on the retail contract, contract volume mismatch, long contract (ask before it ends), billed demand set by an old peak, invoice doesn't match the tariff (from the invoice reconciliation; only over-billed flagged lines count).
+- Each lever also shows the rules of the site's own WSP (`C.FIELD_RULEBOOK`, `C.fieldRule`), with the clause. Rate-change items in the plan carry the WSP's rate-change rule as a watch line. A WSP with no rule on file says so; it never borrows another's.
 - **Adding a lesson:** add an entry to `C.FIELD_PLAYBOOK` (title, source = who told us and when, status), its detection in `C.fieldLevers`, and tests in plan_check. When a lever works on a real deal, change its status to "confirmed (J-code, date)".
+
+## WSP rules behind the playbook (read Dec 23, 2026; `C.FIELD_RULEBOOK`)
+Felix asked (Dec 22): "do the maximum effort to find out" whether the off-the-books levers are real. Five parallel reads of the official documents (ENMAX, FortisAlberta, EPCOR, ATCO Electric, AUC rules). Every quote used in the tool was re-checked against the downloaded text.
+- **Removing a low-use meter.** Possible everywhere, requested through the retailer. Free in the fee schedules of EPCOR (de-energize and remove meter: "No Charge") and ENMAX (permanent de-energization: "No charge"). But: ENMAX may charge the unrecovered part of its investment; FortisAlberta and ATCO have exit charges (buy-down inside the investment term, less salvage). So onBuild's "free or small fee" fits an old service whose investment is paid off; ask for the exit charge in writing first.
+- **Seasonal shut-off doesn't save fixed charges** at ENMAX (all charges continue while temporarily de-energized, s.8.12), FortisAlberta (Idle Service Charges = minimum charges, Option C) or ATCO (Option F; reconnecting within 12 months back-bills the minimum). EPCOR: de-energizing is free; whether daily charges stop is not stated. Not a lever; don't promise it.
+- **Ratchets.** No WSP resets one on request. Narrow waivers (ENMAX: outage restart, 90 days, trac@enmax.com; EPCOR: commissioning, maintenance, restoration, emergency, force majeure, 90 days, retcomm@epcor.com; ATCO: demand-management investment, outage or catastrophe). Paid route: lower the contract or minimum demand (buy-down); FortisAlberta's payment in lieu of notice also reduces the ratchet history.
+- **Billing errors.** ENMAX 24 months both ways; FortisAlberta and EPCOR 8 years for overcharges, 11 months for undercharges (EPCOR: retailer disputes only 12 months back, so act fast); ATCO overcharges refunded with no stated limit, undercharges 2 years. Meter faults: about 3 months to 1 year. **A cheaper rate the site qualified for but wasn't on is not refunded for the past** (ENMAX s.4.6, ATCO s.4.9(a)); don't sell back-refunds on a rate change.
+- **Moving load between meters.** Each site is billed on its own at every WSP; changing load needs the WSP's written permission. Only EPCOR explicitly forbids load splitting (standby sites, with a penalty). Combining meters only for special cases (ATCO oilfield plant sites; EPCOR >5,000 kVA). No general rule against arranging services found; treat as a WSP conversation, not a trick.
+- **Retail contracts** (site missing, volume, long term): not set by the AUC or the tariffs; the contract governs. A site with no contract goes to the Rate of Last Resort if it uses under 250 MWh a year (EPCOR's RoLR page; the regulation itself wasn't reachable), otherwise to the default supplier.
+- **Not reachable from here:** alberta.ca / open.alberta.ca / kings-printer (Billing Regulation, RoLR Regulation, consumer-protection rules), assets.enmax.com (ENMAX's current 2026 T&Cs and fee schedule; the 2025 AUC copies were used). Re-check ENMAX clauses when the current copy can be read.
+- **Still needs a phone call or a deal:** whether a WSP actually waives an exit charge for a long-idle meter; how a retailer treats a removed site under the contract; seasonal charges at EPCOR.
+- The source documents (PDF and text) were kept in the session scratchpad only, not in the repository; the clause numbers above and in `C.FIELD_RULEBOOK` are enough to find them again.
 
 ## The finished page on GitHub
 - Since Dec 18, `dist/index.html` is committed with every update, so there is always a ready-to-open copy (download it from GitHub and double-click). Only synthetic demo data can be in it: `build.py` refuses to write the page if a name or identifier from `private/names.txt` / `private/markers.txt`, or a HUF record, would be in it.
@@ -51,7 +64,7 @@ Nothing has been published back to the live page. Felix approved "improve, don't
 ```
 python3 build.py                       # writes dist/index.html (or refuses)
 node harness/bills_lock.js             # demo bills must be identical
-node harness/snapshot.js step4c        # 0 changed = no unintended change (engine, plan, goal, step 5, battery, solar sizing, EV and screening values)
+node harness/snapshot.js step4f        # 0 changed = no unintended change (engine, plan, goal, step 5, battery, solar sizing, EV and screening values)
 node harness/plan_check.js             # plan rules, must end "0 failed"
 node harness/compare.js demo v0 current
 node harness/compare.js r1 v0 current  # needs private/

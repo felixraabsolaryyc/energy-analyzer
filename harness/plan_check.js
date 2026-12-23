@@ -240,4 +240,21 @@ const moneyR=(x)=>`$${Math.round(x).toLocaleString("en-CA")}`;
   ok(at('D310','trans_demand','2027-02-01').join()==='0.299709' && at('D200','tac_quarterly_rider','2027-01-15').join()==='0.000861' && at('D300','tac_deferral_rider','2027-06-01').join()==='0.003252', 'tariff data: ENMAX 2027 transmission demand, Q1 quarterly rider, deferral rider');
   ok(T.components.filter(c=>c.src==='ENMAX_DT_2027_JAN'||c.src==='AUC_ENMAX_QTAC_Q1_2027').every(c=>T.sources.some(s=>s.source_key===c.src)), 'tariff data: every 2027 ENMAX row has its source');
 }
+
+{ // field playbook: WSP rules (read Dec 23, 2026) and the billing-error lever
+  const p=L.demoProject(ctx), r=L.run(ctx,p), pl=C.plan(r,p,{fieldRules:{idleShare:0.1},today:'2026-12-23'});
+  const rat=pl.field.find(x=>x.lever==='ratchet_relief'&&/Foods/.test(x.site)), idl=pl.field.find(x=>x.lever==='idle_meter'&&/County/.test(x.site));
+  ok(rat && rat.rules.wsp==='ENMAX' && /trac@enmax\.com/.test(rat.rules.text) && /90-day/.test(rat.steps.join(' ')), 'field rules: ratchet lever on an ENMAX site carries the ENMAX waiver rule and the 90-day step');
+  ok(idl && idl.rules.wsp==='FortisAlberta' && /Idle Service Charges/.test(idl.rules.text), 'field rules: low-use meter on a FortisAlberta site carries the Fortis idle-service rule');
+  ['ENMAX','FortisAlberta','EPCOR','ATCO Electric'].forEach(w=>['idle_meter','ratchet_relief','billing_error','rate_change'].forEach(l=>ok(/\(|s\.\d|item|Sch\./.test(C.FIELD_RULEBOOK[l][w]||''), `field rules: ${l} for ${w} on file with its clause`)));
+  ok(/^No rule on file/.test(C.fieldRule('idle_meter','City of Red Deer Electric Light & Power').text), 'field rules: a WSP with no rule on file says so instead of borrowing another');
+  const it=C.planText(pl,'internal'), cu=C.planText(pl,'customer')+C.planReport(pl,'customer',{project:'x'});
+  ok(/Rules \(ENMAX\):/.test(it) && !/Rules \(|trac@enmax|Idle Service/.test(cu), 'field rules: in the internal text only');
+  const sr=r.sites.find(x=>/Maple/.test(x.site.name)); sr.recon=[{ok:true,period:'2026-08-01 → 2026-08-31',rows:[{category:'Distribution (DAS)',invoice:1500,calc:1000,variance:500,flag:'POTENTIAL DISCREPANCY — review line items'},{category:'Riders',invoice:90,calc:100,variance:-10,flag:'POTENTIAL DISCREPANCY — review line items'}],checks:[]}];
+  const be=C.fieldLevers(r,p,{today:'2026-12-23'}).filter(x=>x.lever==='billing_error');
+  ok(be.length===1 && be[0].value.v===500 && /24 months/.test(be[0].rules.text) && /\$1,500 vs \$1,000/.test(be[0].facts[0]), 'field: billing-error lever counts only over-billed flagged lines, with the ENMAX 24-month rule');
+  sr.recon=[{ok:true,period:'x',rows:[{category:'Distribution (DAS)',invoice:1001,calc:1000,variance:1,flag:'Within tolerance'}],checks:[]}];
+  ok(!C.fieldLevers(r,p,{today:'2026-12-23'}).some(x=>x.lever==='billing_error'), 'field: an invoice within tolerance raises no billing-error lever');
+  const t1=pl.groups.free.filter(x=>x.tool===1); ok(t1.every(x=>x.watch.some(w=>/^Rate change rules/.test(w))), 'field rules: rate-change items carry the WSP rate-change rule ('+t1.length+' items)'); ok(t1.length>0,'field rules: demo has a rate-change item to check');
+}
 console.log(`${checks} checks, ${fails} failed`); process.exit(fails?1:0);
